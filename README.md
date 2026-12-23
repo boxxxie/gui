@@ -67,7 +67,9 @@ To build from source on Windows 10/11 (x64), you need [Bun](https://bun.sh) 1.4+
 
 To install the official Linux build, run `curl -fsSL https://usegui.com/install.sh | sh`. It installs the AppImage for x64 or arm64 to `~/.local/share/gui` and adds Gui to your app launcher. The AppImage (self-updating) and a `.deb` are also at [usegui.com/download/linux](https://usegui.com/download/linux). Official builds store your Gui sign-in in your desktop's keyring (`gnome-keyring` + `libsecret`, KeePassXC with Secret Service, or KWallet); without one, signing in still works for as long as Gui stays open, without writing your session to disk.
 
-To build it from source, you need Bun 1.4+, git, and a C++ toolchain (`gcc`, `g++`, `make`, `python3`) to compile `node-pty`. Run `bun install` and `bun run dev` as above. To package Gui yourself, run `bun run dist:linux`. It writes an AppImage and a `.deb` to `release/`. The `.deb` build needs `libxcrypt-compat` on Fedora. In Gui, use **Gui → 'gui' Command → Install 'gui' Command…** to add the `gui` command to `~/.local/bin`.
+To build it from source, you need Bun 1.4+, git, and a C++ toolchain (`gcc`, `g++`, `make`, `python3`) to compile `node-pty`. Run `bun install` and `bun run dev` as above. On Linux, `bun run dev` and `bun run build` log `build-native: no swiftc here; narrated recordings won't be transcribed.`—this is expected. In Gui, use **Gui → 'gui' Command → Install 'gui' Command…** to add the `gui` command to `~/.local/bin`.
+
+To package Gui yourself, run `bun run dist:linux`, which writes an AppImage and a `.deb` to `release/`. Running the AppImage needs FUSE 3 (`fuse3`), and the `.deb` build needs `libxcrypt-compat` on Fedora. Verifying a packaged build (`scripts/check-packaged-app.sh`) needs Node.js and `perl`; headless launch checks (`scripts/check-launch.ts`) need `xvfb` and `xauth`.
 
 iPhone and Expo previews and narrated recording transcription are macOS-only.
 
@@ -79,12 +81,14 @@ Connecting GitHub to clone your repositories needs the account service in `accou
 | --- | --- |
 | `bun run dev` | The app with hot reload |
 | `bun run check` | Type checks, lint, architecture rules, fast tests and the account service's tests. Run it before every pull request |
-| `bun run test:e2e` | End-to-end tests against real dev servers. Agent turns run only with `GUI_E2E_AGENT=<agent id>`, since they use your real usage |
+| `bun run test:e2e` | End-to-end tests against real dev servers (`-g <name>` runs one spec). Agent turns run only with `GUI_E2E_AGENT=<agent id>`, since they use your real usage |
 | `bun run test:fast` | Lifecycle, IPC, persistence and chat checks without launching Electron |
 | `bun run build` | Production bundle in `out/` |
 | `bun run dist` | Packaged macOS app in `release/` (`bun run dist:linux` for Linux; [packaging and releases](docs/releasing.md)) |
 
-The code is in four parts: the Electron main process in `src/main`, preloads in `src/preload`, the UI in `src/renderer`, and shared types in `src/shared`. The macOS transcription helper is in `native/`, the website is `www/`, and the account service is `accounts/`. [How Gui works](docs/architecture.md) explains each part, and [AGENTS.md](AGENTS.md) has the rules the code keeps.
+Run `bun install` at the repository root before running `bun run check` or `bun run lint`—it wires up `.githooks`, installs the pinned `biome` binary (avoiding fallback to a global version), and covers the `accounts/` checks too. The first `bun run test:e2e` run installs dependencies for `e2e/fixtures/vite` and `e2e/fixtures/next`; on headless Linux, run it under `xvfb-run`, and see `playwright.config.ts` for flags such as `GUI_E2E_HIDDEN=1` and `GUI_E2E_KEEP=1`.
+
+The code is in four parts: the Electron main process in `src/main`, preloads in `src/preload`, the UI in `src/renderer`, and shared types in `src/shared`. The macOS transcription helper is in `native/`, the website is `www/` (install its own dependencies with `bun install --cwd www`), and the account service is `accounts/`. [How Gui works](docs/architecture.md) explains each part, and [AGENTS.md](AGENTS.md) has the rules the code keeps.
 
 ## Security model
 
