@@ -992,7 +992,9 @@ const START_FIELDS = {
 function StartCommandForm({ project, onDone }: { project: ProjectInfo; onDone: () => void }) {
   const initialMode = isAttachedProject(project) ? 'attach' : 'spawn'
   const [mode, setMode] = useState<'spawn' | 'attach'>(initialMode)
-  const spawn = isAttachStartCommand(project.custom) ? null : project.custom
+  // Connected to a running server: the command set before it, to go back to.
+  const own = isAttachedProject(project) ? project.custom.previous : project.custom
+  const spawn = isAttachStartCommand(own) ? null : own
   const [command, setCommand] = useState(project.devCommand ?? spawn?.command ?? '')
   const [dir, setDir] = useState(project.appDir ?? spawn?.dir ?? '')
   const [attachUrl, setAttachUrl] = useState(isAttachedProject(project) ? project.custom.url : '')

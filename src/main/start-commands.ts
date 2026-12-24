@@ -25,9 +25,13 @@ export const MAX_START_COMMAND = 2000
 
 const isStartCommand = (value: unknown): value is StartCommand => {
   if (!value || typeof value !== 'object') return false
-  const { mode, command, dir, url, logFile } = value as Record<string, unknown>
+  const { mode, command, dir, url, logFile, previous } = value as Record<string, unknown>
   if (mode === 'attach') {
-    return typeof url === 'string' && (logFile === null || typeof logFile === 'string')
+    return (
+      typeof url === 'string' &&
+      (logFile === null || typeof logFile === 'string') &&
+      (previous === undefined || (isStartCommand(previous) && !isAttachStartCommand(previous)))
+    )
   }
   if (mode !== undefined && mode !== 'spawn') return false
   return (
@@ -66,11 +70,17 @@ export async function listStartCommands() {
 }
 
 /**
- * Saves `start` for the project; null goes back to what Gui detects.
+ * Saves `start` for the project; null goes back to what Gui detects. Connecting to a running
+ * server keeps the start command it takes the place of (`previous`).
  */
 export async function saveStartCommand(root: string, start: StartCommand | null) {
   const path = await canonical(root)
   const main = start === null ? mainWorktreeRoot(path) : null
+  if (isAttachStartCommand(start)) {
+    const before = await getStartCommand(path)
+    const previous = isAttachStartCommand(before) ? before.previous : before
+    if (previous) start = { ...start, previous }
+  }
   await update((saved) => {
     const { [path]: _old, [root]: _given, ...rest } = saved
     if (start) return { ...rest, [path]: start }

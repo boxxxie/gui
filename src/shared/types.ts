@@ -217,6 +217,8 @@ export interface AttachStartCommand {
   url: string
   /** Optional log file path to tail for output; null when unconfigured */
   logFile: string | null
+  /** The start command this took the place of, for the form to offer again */
+  previous?: SpawnStartCommand
 }
 
 export type StartCommand = SpawnStartCommand | AttachStartCommand

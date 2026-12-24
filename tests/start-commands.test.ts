@@ -162,6 +162,22 @@ describe('validateStartCommand attach mode', () => {
     ).toEqual({ mode: 'attach', url: 'http://127.0.0.1:4006/', logFile: absLog })
   })
 
+  test('connecting keeps the start command it takes the place of, through a change of address', async () => {
+    const root = scratch()
+    const command = { command: 'bin/dev', dir: null, url: 'http://localhost:3000/' }
+    const at = (port: number) =>
+      ({ mode: 'attach', url: `http://localhost:${port}/`, logFile: null }) as const
+    await saveStartCommand(root, at(4000))
+    expect(await getStartCommand(root)).toEqual(at(4000))
+    await saveStartCommand(root, command)
+    await saveStartCommand(root, at(4000))
+    expect(await getStartCommand(root)).toEqual({ ...at(4000), previous: command })
+    await saveStartCommand(root, at(5000))
+    expect(await getStartCommand(root)).toEqual({ ...at(5000), previous: command })
+    await saveStartCommand(root, null)
+    expect(await getStartCommand(root)).toBeNull()
+  })
+
   test('keeps spawn records backward compatible without writing mode', async () => {
     const root = scratch()
     const saved = await validateStartCommand(root, {
