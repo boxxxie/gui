@@ -109,6 +109,7 @@ import {
   deleteBoard,
   forgetCanvas,
   inBoardsDir,
+  isManifestPath,
   listBoards,
   registerThumbProtocol,
 } from './board'
@@ -143,6 +144,7 @@ import { preloadMcpSdk } from './mcp-server'
 import { chatWillHide, terminalWillHide } from './menu-toggles'
 import { createProject, createProjectFromFrame, projectName } from './new-project'
 import { nodeRuntime } from './node-runtime'
+import { pathFromArgs } from './open-args'
 import {
   copyOutsideSetup,
   copyOutsideTailscaleCommand,
@@ -162,6 +164,7 @@ import {
   flushPrefsSync,
   getPrefs,
   isTrustedRemoteOrigin,
+  keepProjectCanvas,
   prefsEvents,
   setKeepAwakeMode,
   setPrefs,
@@ -169,6 +172,7 @@ import {
 } from './prefs'
 import { finishEndingSync } from './process-groups'
 import { findWorkspaceRoot } from './project'
+import { isInside } from './project-canvases'
 import { loadRecent } from './recent'
 import { type Recordings, registerRecordingProtocol } from './recordings'
 import { parseRemotePreviewUrl } from './remote-url'
@@ -341,13 +345,15 @@ async function openProjectIn(target: ProjectWindow | undefined, root: string, in
     if (win) focusWindow(win.win, { steal: true })
     return
   }
-  if (!(await isDirectory(root))) {
-    dialog.showErrorBox('Project not found', `${root} is not a folder.`)
-    return
-  }
-  // A folder holding a canvas.json is a canvas, wherever it is (inside a project's repo too).
+  // A folder holding a canvas.json is a canvas, wherever it is (inside a project's repo too),
+  // and so is the canvas.json itself.
   const canvas = await canvasAt(root)
   if (canvas) return openCanvasAt(target, canvas, into)
+  if (!(await isDirectory(root))) {
+    if (isManifestPath(root)) notACanvas(root)
+    else dialog.showErrorBox('Project not found', `${root} is not a folder.`)
+    return
+  }
   await openProjectInTab(root, () => tabToOpenIn(target, into))
 }
 
@@ -577,6 +583,44 @@ async function openCanvasAt(target: ProjectWindow | undefined, root: string, int
   }
 }
 
+const notACanvas = (path: string) =>
+  dialog.showErrorBox(
+    'That isn’t a canvas',
+    `Choose a canvas.json made by Gui, or the folder it’s in. There’s no canvas at ${path}.`,
+  )
+
+/**
+ * Open Existing Canvas…, in the project's menu and a canvas's: one that's on disk already, by
+ * its canvas.json or its folder. From a project's menu it stays listed there. As with any
+ * canvas Gui didn't make, the agent starts in it only once the user agrees (`confirmCanvas`).
+ */
+async function openExistingCanvas(target: ProjectWindow) {
+  if (mustSignIn()) return
+  const tab = target.activeTab
+  const project = tab.boardSession ? null : tab.projectRoot
+  const options = {
+    title: 'Open a canvas',
+    buttonLabel: 'Open',
+    defaultPath: tab.projectRoot ?? undefined,
+    filters: [{ name: 'Canvas (canvas.json)', extensions: ['json'] }],
+    // Only the Mac's sheet offers files and folders at once.
+    properties: (IS_MAC ? ['openFile', 'openDirectory'] : ['openFile']) as (
+      | 'openFile'
+      | 'openDirectory'
+    )[],
+  }
+  const { canceled, filePaths } = await dialog.showOpenDialog(target.win, options)
+  const path = filePaths[0]
+  if (canceled || !path) return
+  const root = await canvasAt(path)
+  if (!root) {
+    notACanvas(path)
+    return
+  }
+  if (project && !isInside(project, root)) keepProjectCanvas(project, root)
+  await openCanvasAt(target, root)
+}
+
 /** A canvas in a folder of the user's isn't there any more; it can leave Recent canvases. */
 async function canvasGone(target: ProjectWindow | undefined, id: string, root: string) {
   const options = {
@@ -721,13 +765,17 @@ async function showRecentBoardMenu(win: ProjectWindow, id: string, at?: { x: num
 }
 
 /**
- * For folders handed to Gui from outside (the `gui` command, the Dock, Open Recent), and a
+ * For folders (and a canvas's canvas.json) handed to Gui from outside (the `gui` command, the
+ * Dock, "Open with", Open Recent), and a
  * worktree chosen in the toolbar: a folder already open shows its tab instead of starting a
  * second dev server.
  */
-async function openOrShow(root: string, target?: ProjectWindow) {
+async function openOrShow(root: string, target = focusedWindow()) {
+  // It opens once Gui has an account or goes without.
+  if (mustSignIn()) return openSafely(target, root)
   const canvas = await canvasAt(root)
-  if (canvas) return openCanvasAt(target ?? focusedWindow(), canvas)
+  if (canvas) return openCanvasAt(target, canvas)
+  if (!(await isDirectory(root))) return openSafely(target, root)
   const member = await findWorkspaceRoot(root)
   const real = member?.root ?? (await canonical(root))
   const tab = allTabs().find((tab) => {
@@ -736,11 +784,15 @@ async function openOrShow(root: string, target?: ProjectWindow) {
     return !member || appDir === member.appDir
   })
   const win = tab && allWindows().find((win) => win.tabs.includes(tab))
-  if (!tab || !win) return openSafely(target ?? focusedWindow(), root)
+  if (!tab || !win) return openSafely(target, root)
   win.showTab(tab)
   if (win.win.isMinimized()) win.win.restore()
   focusWindow(win.win, { steal: true })
 }
+
+/** In development Electron's own arguments name Gui's repo. */
+const openedWith = (argv: readonly string[], cwd: string) =>
+  IS_MAC || !app.isPackaged ? null : pathFromArgs(argv, cwd)
 
 const isDirectorySync = (path: string) => {
   try {
@@ -750,64 +802,38 @@ const isDirectorySync = (path: string) => {
   }
 }
 
-function launchArgs(argv: readonly string[], cwd: string): ParsedLaunchArgs {
-  return parseLaunchArgs(argv, cwd, {
-    allowPositionalFolder: app.isPackaged && !IS_MAC,
-    isDirectory: isDirectorySync,
-  })
-}
+/** `gui --url`: the address of a dev server the user runs, for the folder named with it. */
+const connectArgs = (argv: readonly string[], cwd: string) =>
+  parseLaunchArgs(argv, cwd, isDirectorySync)
 
-async function openLaunchTarget(target: ProjectWindow | undefined, parsed: ParsedLaunchArgs) {
-  if (parsed.error) {
-    console.error('[gui] invalid launch arguments:', parsed.error)
-    dialog.showErrorBox('Couldn’t open project', parsed.error)
-    return false
+async function connectFromArgs(
+  target: ProjectWindow | undefined,
+  { folder, attach, error }: ParsedLaunchArgs,
+) {
+  const refuse = (message: string) => {
+    console.error('[gui] can’t connect to the dev server:', message)
+    dialog.showErrorBox('Couldn’t connect to the dev server', message)
   }
-  if (parsed.attach) {
-    if (!parsed.folder) {
-      const message = 'Pass a project folder with --gui-url.'
-      console.error('[gui]', message)
-      dialog.showErrorBox('Couldn’t connect to the dev server', message)
-      return false
-    }
-    if (await canvasAt(parsed.folder)) {
-      const message = 'Canvases don’t have a dev server to connect to.'
-      console.error('[gui]', message)
-      dialog.showErrorBox('Couldn’t connect to the dev server', message)
-      return false
-    }
-    const member = await findWorkspaceRoot(parsed.folder)
-    const root = member?.root ?? (await canonical(parsed.folder))
-    let start: Awaited<ReturnType<typeof validateStartCommand>>
-    try {
-      start = await validateStartCommand(root, {
-        mode: 'attach',
-        url: parsed.attach.url,
-        logFile: parsed.attach.logFile,
-      })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      console.error('[gui] invalid attach arguments:', message)
-      dialog.showErrorBox('Couldn’t connect to the dev server', message)
-      return false
-    }
-    if (start.mode !== 'attach') return false
-    await saveStartCommand(root, start)
-    const tab = allTabs().find((each) => each.projectRoot === root)
-    const win = tab && allWindows().find((each) => each.tabs.includes(tab))
-    if (tab && win) {
-      win.showTab(tab)
-      if (win.win.isMinimized()) win.win.restore()
-      focusWindow(win.win, { steal: true })
-      tab.attachFromCli(start.url)
-    } else {
-      openSafely(target ?? focusedWindow(), root)
-    }
-    return true
+  if (error) return refuse(error)
+  if (!attach || !folder) return refuse('Pass a project folder with --gui-url.')
+  if (await canvasAt(folder)) return refuse('Canvases don’t have a dev server to connect to.')
+  const member = await findWorkspaceRoot(folder)
+  const root = member?.root ?? (await canonical(folder))
+  let start: Awaited<ReturnType<typeof validateStartCommand>>
+  try {
+    start = await validateStartCommand(root, { mode: 'attach', ...attach })
+  } catch (error) {
+    return refuse(error instanceof Error ? error.message : String(error))
   }
-  if (!parsed.folder) return false
-  await openOrShow(parsed.folder, target)
-  return true
+  if (start.mode !== 'attach') return
+  await saveStartCommand(root, start)
+  const tab = allTabs().find((each) => each.projectRoot === root)
+  const win = tab && allWindows().find((each) => each.tabs.includes(tab))
+  if (!tab || !win) return openSafely(target ?? focusedWindow(), root)
+  win.showTab(tab)
+  if (win.win.isMinimized()) win.win.restore()
+  focusWindow(win.win, { steal: true })
+  tab.attachFromCli(start.url)
 }
 
 /** From the menu bar: the focused window, or the last one, or a new one. */
@@ -1379,15 +1405,21 @@ function registerIpc() {
   ipcMain.on(Send.showChatMenu, (event, at: unknown) => {
     if (isPoint(at)) tabFor(event)?.showChatMenu(at)
   })
-  onWindow(Send.showProjectMenu, (win, at) =>
-    win.activeTab.showProjectMenu(
-      () => void pickProject(win),
-      () => win.showStartForm('newProject'),
-      () => void newBoard(win),
-      () => win.showStartForm('cloneRepo'),
-      (root) => openSafely(win, root),
-      isPoint(at) ? at : undefined,
-    ),
+  onWindow(
+    Send.showProjectMenu,
+    (win, at) =>
+      void win.activeTab.showProjectMenu(
+        {
+          picker: () => void pickProject(win),
+          newProject: () => win.showStartForm('newProject'),
+          newCanvas: () => void newBoard(win),
+          existingCanvas: () => void openExistingCanvas(win),
+          clone: () => win.showStartForm('cloneRepo'),
+          recent: (root) => openSafely(win, root),
+          canvas: (root) => void openCanvasAt(win, root),
+        },
+        isPoint(at) ? at : undefined,
+      ),
   )
   // The page says only where the menu goes: main lists the folders, and opens the one chosen.
   onWindow(Send.showWorktreeMenu, (win, at) => {
@@ -1397,6 +1429,7 @@ function registerIpc() {
   registerBoardIpc(onWindow, {
     create: newBoard,
     open: openBoardIn,
+    openExisting: openExistingCanvas,
     recentMenu: showRecentBoardMenu,
     promote: promoteFrame,
     addPreset: addViewportPreset,
@@ -2711,10 +2744,12 @@ if (!app.requestSingleInstanceLock()) {
   // it's usually done by the time the first project's dev server or agent needs it.
   void getShellEnv()
   app.on('second-instance', (_event, argv, cwd) => {
-    const parsed = launchArgs(argv, cwd)
-    if (parsed.error || parsed.attach || parsed.folder) {
-      void app.whenReady().then(() => openLaunchTarget(focusedWindow(), parsed))
-    } else focusExistingWindow()
+    const connect = connectArgs(argv, cwd)
+    const path = openedWith(argv, cwd)
+    if (connect.error || connect.attach)
+      void app.whenReady().then(() => connectFromArgs(focusedWindow(), connect))
+    else if (path) void app.whenReady().then(() => openOrShow(path))
+    else focusExistingWindow()
   })
 
   app.on('open-file', (event, path) => {
@@ -2775,8 +2810,10 @@ if (!app.requestSingleInstanceLock()) {
     const launchChecks = agentHealth.checkOnLaunch(getPrefs().agentId)
     const initial = !app.isPackaged ? process.env.GUI_OPEN : undefined
     if (initial) openSafely(win, resolve(initial))
-    const parsed = launchArgs(process.argv, process.cwd())
-    if (parsed.error || parsed.attach || parsed.folder) void openLaunchTarget(win, parsed)
+    const connect = connectArgs(process.argv, process.cwd())
+    const path = openedWith(process.argv, process.cwd())
+    if (connect.error || connect.attach) void connectFromArgs(win, connect)
+    else if (path) openSafely(win, path)
     afterFirstWindow(win.win, () => {
       // Then every other enabled agent, for the picker's search (see AGENT_SWEEP).
       if (AGENT_SWEEP) void launchChecks.then(() => agentHealth.checkInBackground())

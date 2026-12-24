@@ -11,20 +11,15 @@ export interface ParsedLaunchArgs {
   error: string | null
 }
 
-export interface ParseLaunchArgsOptions {
-  /** False in unpackaged dev runs (`electron .`) so `.` isn't auto-opened. */
-  allowPositionalFolder: boolean
-  isDirectory: (path: string) => boolean
-}
-
 /**
  * Pure parser for Gui launch arguments (`argv`), using Gui-namespaced flags
  * (`--gui-url`, `--gui-log-file`) so Electron/Chromium's own `--log-file` never collides.
+ * A folder named without them is `pathFromArgs`'s (open-args.ts).
  */
 export function parseLaunchArgs(
   argv: readonly string[],
   cwd: string,
-  { allowPositionalFolder, isDirectory }: ParseLaunchArgsOptions,
+  isDirectory: (path: string) => boolean,
 ): ParsedLaunchArgs {
   let url: string | null = null
   let logFile: string | null = null
@@ -87,7 +82,7 @@ export function parseLaunchArgs(
   }
 
   let folder: string | null = null
-  if (allowPositionalFolder || url !== null) {
+  if (url !== null) {
     for (const arg of [...positionals].reverse()) {
       const candidate = resolve(cwd, arg)
       if (isDirectory(candidate)) {

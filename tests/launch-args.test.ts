@@ -14,7 +14,7 @@ describe('parseLaunchArgs', () => {
       parseLaunchArgs(
         ['gui', '--gui-url=http://127.0.0.1:4006/funds', '--gui-log-file=log/dev.log', '/work/app'],
         cwd,
-        { allowPositionalFolder: true, isDirectory: isDir(['/work/app']) },
+        isDir(['/work/app']),
       ),
     ).toEqual({
       folder: resolve('/work/app'),
@@ -26,7 +26,7 @@ describe('parseLaunchArgs', () => {
       parseLaunchArgs(
         ['gui', '--gui-url', 'http://localhost:4006', '--gui-log-file', '/tmp/phx.log', '.'],
         cwd,
-        { allowPositionalFolder: true, isDirectory: isDir(['/work/app']) },
+        isDir(['/work/app']),
       ),
     ).toEqual({
       folder: resolve('/work/app'),
@@ -49,7 +49,7 @@ describe('parseLaunchArgs', () => {
           '/work/real',
         ],
         cwd,
-        { allowPositionalFolder: true, isDirectory: isDir(['/work/app', '/work/real']) },
+        isDir(['/work/app', '/work/real']),
       ),
     ).toEqual({
       folder: resolve('/work/real'),
@@ -61,10 +61,11 @@ describe('parseLaunchArgs', () => {
   test('never treats --gui-url or --gui-log-file values as positional folders', () => {
     const cwd = '/work'
     expect(
-      parseLaunchArgs(['gui', '--gui-url', '/work/looks-like-dir'], cwd, {
-        allowPositionalFolder: true,
-        isDirectory: isDir(['/work/looks-like-dir']),
-      }),
+      parseLaunchArgs(
+        ['gui', '--gui-url', '/work/looks-like-dir'],
+        cwd,
+        isDir(['/work/looks-like-dir']),
+      ),
     ).toEqual({
       folder: null,
       attach: { url: '/work/looks-like-dir', logFile: null },
@@ -72,20 +73,20 @@ describe('parseLaunchArgs', () => {
     })
   })
 
-  test('respects allowPositionalFolder: false while still accepting --gui-url with folder', () => {
+  test('leaves a folder named without --gui-url alone, and takes the one named with it', () => {
     const cwd = '/work'
-    expect(
-      parseLaunchArgs(['electron', '.'], cwd, {
-        allowPositionalFolder: false,
-        isDirectory: isDir(['/work']),
-      }),
-    ).toEqual({ folder: null, attach: null, error: null })
+    expect(parseLaunchArgs(['electron', '.'], cwd, isDir(['/work']))).toEqual({
+      folder: null,
+      attach: null,
+      error: null,
+    })
 
     expect(
-      parseLaunchArgs(['electron', '--gui-url=http://127.0.0.1:4006', '/work/app'], cwd, {
-        allowPositionalFolder: false,
-        isDirectory: isDir(['/work/app']),
-      }),
+      parseLaunchArgs(
+        ['electron', '--gui-url=http://127.0.0.1:4006', '/work/app'],
+        cwd,
+        isDir(['/work/app']),
+      ),
     ).toEqual({
       folder: resolve('/work/app'),
       attach: { url: 'http://127.0.0.1:4006', logFile: null },
@@ -94,7 +95,7 @@ describe('parseLaunchArgs', () => {
   })
 
   test('reports missing flag values and --gui-log-file without --gui-url', () => {
-    const opts = { allowPositionalFolder: true, isDirectory: isDir(['/work']) }
+    const opts = isDir(['/work'])
     expect(parseLaunchArgs(['gui', '--gui-url'], '/work', opts).error).toContain('--gui-url')
     expect(parseLaunchArgs(['gui', '--gui-log-file'], '/work', opts).error).toContain(
       '--gui-log-file',
