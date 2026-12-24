@@ -391,28 +391,31 @@ test('a size the user adds is named, shown, kept in the menu, and deleted in Set
   const { chrome, app } = session
   const viewport = chrome.getByRole('button', { name: /^Viewport: / })
   const sheet = chrome.getByRole('dialog', { name: 'Custom size' })
+  const filter = sheet.getByRole('textbox', { name: 'Filter presets' })
   const name = sheet.getByRole('textbox', { name: 'Name' })
   const width = sheet.getByRole('textbox', { name: 'Width' })
   const height = sheet.getByRole('textbox', { name: 'Height' })
   const add = sheet.getByRole('button', { name: 'Add size' })
 
-  // Custom Size… opens a sheet over the window, the name ready to type, on the preview's size.
+  // Custom Size… opens a sheet over the window, the preset filter ready to type.
   await chooseFromButtonMenu(app, viewport, 'Custom Size…')
   await expect(sheet).toBeVisible()
-  await expect(name).toBeFocused()
-  await expect(width).toHaveValue('1280')
+  await expect(filter).toBeFocused()
   expect((await session.state()).viewportSheetOpen).toBe(true)
 
   // Esc closes it, and nothing changes.
-  await name.press('Escape')
+  await filter.press('Escape')
   await expect(sheet).toHaveCount(0)
   expect((await session.state()).viewportSheetOpen).toBe(false)
   await expect(viewport).toHaveAccessibleName('Viewport: Desktop')
 
-  // A side out of range can't be added; only digits go in. (Typed once the sheet is ready, the
-  // name focused, as a person would: it opens once the window under it is pictured.)
+  // A side out of range can't be added; only digits go in. Switch to the Custom tab, starting
+  // on the preview's size, with Name focused.
   await chooseFromButtonMenu(app, viewport, 'Custom Size…')
+  await expect(filter).toBeFocused()
+  await sheet.getByRole('button', { name: 'Custom', exact: true }).click()
   await expect(name).toBeFocused()
+  await expect(width).toHaveValue('1280')
   await width.fill('50')
   await expect(width).toHaveAttribute('aria-invalid', 'true')
   await expect(add).toBeDisabled()
