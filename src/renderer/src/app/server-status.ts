@@ -55,13 +55,13 @@ export function serverStatus(state: WindowState): { status: Status; label: strin
   if (devServer.attached || isAttachedProject(project)) {
     switch (devServer.status) {
       case 'running':
-        return { status: 'ready', label: 'Attached' }
+        return { status: 'ready', label: 'Connected' }
       case 'starting':
-        return { status: 'busy', label: 'Waiting for server…' }
+        return { status: 'busy', label: 'Waiting for your app…' }
       case 'exited':
-        return { status: 'error', label: 'Couldn’t attach' }
+        return { status: 'error', label: 'Couldn’t connect' }
       default:
-        return { status: 'idle', label: 'Detached' }
+        return { status: 'idle', label: 'Disconnected' }
     }
   }
   if (setup?.dependencies === 'installing') {

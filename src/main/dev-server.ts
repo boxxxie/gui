@@ -369,7 +369,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       command: null,
       url: targetUrl,
       exitCode: null,
-      lastLine: `Waiting for server at ${targetUrl}…`,
+      lastLine: `Waiting for your app at ${targetUrl}…`,
       errorLine: '',
       slow: false,
       cameUp: false,
@@ -384,7 +384,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
 
     if (!logFile) {
       this.write(
-        `\r\n${ESC}[2mManaged outside Gui. Configure a log file to stream output here.${ESC}[0m\r\n`,
+        `\r\n${ESC}[2mYou run this dev server yourself. Set its log file to see its output here.${ESC}[0m\r\n`,
       )
     } else {
       const relative = !isAbsolute(logFile)
@@ -549,7 +549,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       this.slowTimer = null
     }
     this.pendingLastLine = null
-    this.write(`\r\n${ESC}[2mDetached${ESC}[0m\r\n`)
+    this.write(`\r\n${ESC}[2mDisconnected${ESC}[0m\r\n`)
     this.update({
       status: 'idle',
       attached: false,
@@ -892,7 +892,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
           attached: true,
           cameUp: true,
           errorLine: '',
-          lastLine: `Waiting for server at ${url}…`,
+          lastLine: `Waiting for your app at ${url}…`,
         })
       }
       const wait =

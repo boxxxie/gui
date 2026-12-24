@@ -319,23 +319,26 @@ export function Drawer({ state }: { state: WindowState }) {
                   )}
                   {serverRunning && (
                     <div className="flex shrink-0 items-center gap-1">
+                      {!attached && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon={RotateCw}
+                          title="Restart dev server"
+                          onClick={() => gui.restartDevServer()}
+                        >
+                          Restart
+                        </Button>
+                      )}
                       <Button
                         variant="ghost"
                         size="sm"
-                        icon={RotateCw}
-                        title={attached ? 'Reconnect to dev server' : 'Restart dev server'}
-                        onClick={() => gui.restartDevServer()}
-                      >
-                        {attached ? 'Reconnect' : 'Restart'}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        icon={Square}
-                        title={attached ? 'Detach dev server' : 'Stop dev server'}
+                        // No stop sign: the user's server goes on.
+                        icon={attached ? undefined : Square}
+                        title={attached ? 'Disconnect from dev server' : 'Stop dev server'}
                         onClick={() => gui.stopDevServer()}
                       >
-                        {attached ? 'Detach' : 'Stop'}
+                        {attached ? 'Disconnect' : 'Stop'}
                       </Button>
                     </div>
                   )}
@@ -343,11 +346,11 @@ export function Drawer({ state }: { state: WindowState }) {
                     <Button
                       variant="secondary"
                       size="sm"
-                      icon={Play}
-                      title={attached ? 'Attach to dev server' : 'Start dev server'}
+                      icon={attached ? undefined : Play}
+                      title={attached ? 'Connect to dev server' : 'Start dev server'}
                       onClick={() => gui.startDevServer()}
                     >
-                      {attached ? 'Attach' : 'Start'}
+                      {attached ? 'Connect' : 'Start'}
                     </Button>
                   )}
                 </>

@@ -86,13 +86,13 @@ export function startupFailure({ project, setup, devServer, preview }: StartupSt
   if (attached) {
     if (devServer.status === 'exited') {
       return devServer.errorLine
-        ? `Couldn’t attach to the external server: ${oneLine(devServer.errorLine)}`
-        : 'Couldn’t attach to the external server.'
+        ? `Couldn’t connect to the dev server: ${oneLine(devServer.errorLine)}`
+        : 'Couldn’t connect to the dev server.'
     }
     if (devServer.status === 'starting' && devServer.slow) {
       const target =
         devServer.url ?? (isAttachedProject(project) ? project.custom.url : 'the server')
-      return `Waiting for the external server at ${target}. Make sure it is running outside Gui.`
+      return `Nothing answers at ${target} yet. The user runs this dev server themselves; Gui doesn't start it.`
     }
     if (preview.error) return `The preview couldn't load the app: ${oneLine(preview.error.detail)}`
     return null
@@ -134,15 +134,14 @@ export function describeServer(state: StartupState) {
       devServer.url ?? (isAttachedProject(project) ? project.custom.url : '(unknown address)')
     const logFile = isAttachedProject(project) ? project.custom.logFile : null
     const lines: string[] = []
-    if (devServer.status === 'running') lines.push(`Status: attached at ${target}`)
-    else if (devServer.status === 'starting') lines.push(`Status: waiting for server at ${target}`)
+    if (devServer.status === 'running') lines.push(`Status: connected to ${target}`)
+    else if (devServer.status === 'starting') lines.push(`Status: waiting for the app at ${target}`)
     else if (devServer.status === 'exited')
       lines.push(
-        `Status: couldn’t attach (${devServer.errorLine ? oneLine(devServer.errorLine) : target})`,
+        `Status: couldn’t connect (${devServer.errorLine ? oneLine(devServer.errorLine) : target})`,
       )
-    else lines.push(`Status: detached (${target})`)
-    lines.push('Mode: attached (managed outside Gui)')
-    lines.push(`Attached address: ${target}`)
+    else lines.push(`Status: disconnected (${target})`)
+    lines.push('The user runs this dev server themselves: Gui doesn’t start or stop it.')
     lines.push(`Log file: ${logFile ?? 'none configured'}`)
     if (preview.url) lines.push(`Preview: ${preview.url}`)
     if (preview.error) lines.push(`Preview error: ${oneLine(preview.error.detail)}`)

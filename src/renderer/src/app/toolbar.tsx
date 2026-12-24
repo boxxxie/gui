@@ -1510,18 +1510,16 @@ function AddressBar({ state }: { state: WindowState }) {
   const noCommand = !hasDevServerConfig(project) && !project?.staticSite && !setup?.apps
   const placeholder = state.remote
     ? state.remote.origin
-    : attached
-      ? (attachedUrl ?? label)
-      : devServer.status === 'idle' && noCommand
-        ? 'Enter your app’s address'
-        : label
+    : devServer.status === 'idle' && noCommand
+      ? 'Enter your app’s address'
+      : label
   const running = devServer.status === 'running' || devServer.status === 'starting'
   // Name the dev server and its menu actions clearly so hovering the status button explains
   // how to restart, stop, or inspect logs.
   const serverActions = attached
     ? running
-      ? 'Reconnect, detach, logs'
-      : 'Attach, logs'
+      ? 'Disconnect, logs'
+      : 'Connect, logs'
     : running
       ? 'Restart, stop, logs'
       : hasDevServerConfig(project) || project?.staticSite

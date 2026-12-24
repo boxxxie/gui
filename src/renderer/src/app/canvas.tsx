@@ -16,6 +16,7 @@ import {
   frameLabel,
   hasDevServerConfig,
   isAttachedProject,
+  isAttachStartCommand,
   type ProjectInfo,
   type ProjectSetup,
   type ProjectTemplate,
@@ -427,6 +428,10 @@ function CanvasMessage({ state }: { state: WindowState }) {
     )
   }
 
+  // A server the user runs has output here only from its log file.
+  const connected = isAttachedProject(project) ? project.custom : null
+  const hasLogs = !connected || connected.logFile !== null
+
   if (preview.error) {
     return (
       <SetupCard
@@ -441,7 +446,7 @@ function CanvasMessage({ state }: { state: WindowState }) {
               Try again
             </Button>
             <FixStartupButton agentId={state.agentId} variant="secondary" />
-            <LogsToggle open={logsOpen} />
+            {hasLogs && <LogsToggle open={logsOpen} />}
           </>
         }
         env={env}
@@ -450,48 +455,46 @@ function CanvasMessage({ state }: { state: WindowState }) {
     )
   }
 
-  const attached = devServer.attached || isAttachedProject(project)
-  const attachedUrl = isAttachedProject(project) ? project.custom.url : devServer.url
-
-  if (attached && devServer.status === 'starting') {
+  if (connected && devServer.status === 'starting') {
     return (
       <SetupCard
         icon="loading"
         heading="Waiting for your app…"
         detail={
-          attachedUrl
-            ? `Waiting for ${attachedUrl} on ${THIS_COMPUTER}. Managed outside Gui.`
-            : `Waiting for your external server on ${THIS_COMPUTER}. Managed outside Gui.`
-        }
-        note={devServer.lastLine}
-        actions={
-          <>
-            <Button variant="primary" onClick={() => gui.restartDevServer()}>
-              Reconnect
-            </Button>
-            <LogsToggle open={logsOpen} />
-          </>
+          <span>
+            Gui shows it once it answers at <span className={ADDRESS}>{connected.url}</span>
+          </span>
         }
         start={project}
+        actions={(change) => (
+          <>
+            <Button {...change} variant="ghost" bleed="start">
+              Change
+            </Button>
+            {hasLogs && <LogsToggle open={logsOpen} />}
+          </>
+        )}
       />
     )
   }
 
-  if (attached && devServer.status === 'idle' && !preview.visible) {
+  if (connected && devServer.status === 'idle' && !preview.visible) {
     return (
       <SetupCard
         icon={Info}
-        heading={attachedUrl ? `Detached from ${attachedUrl}` : 'Detached from external server'}
-        detail="Your external server is still managed outside Gui."
-        actions={
+        heading="Disconnected"
+        detail={<span className={ADDRESS}>{connected.url}</span>}
+        start={project}
+        actions={(change) => (
           <>
             <Button variant="primary" onClick={() => gui.startDevServer()}>
-              Reconnect
+              Connect
             </Button>
-            <LogsToggle open={logsOpen} />
+            <Button {...change} variant="ghost">
+              Change
+            </Button>
           </>
-        }
-        start={project}
+        )}
       />
     )
   }
@@ -759,6 +762,12 @@ function Cause({ line, fallback }: { line: string; fallback?: string }) {
 /** An address or a folder said in a message: whole, in mono, selectable to copy. */
 const ADDRESS = 'select-text font-mono text-small text-fg wrap-anywhere'
 
+/** What a button that opens the start command's form takes; the form gives focus back to it. */
+interface ChangeButton {
+  ref: RefObject<HTMLButtonElement | null>
+  onClick: () => void
+}
+
 interface SetupCardProps {
   icon: IconComponent | 'loading'
   tone?: 'neutral' | 'danger'
@@ -772,7 +781,8 @@ interface SetupCardProps {
   note?: string
   /** What agreeing runs (main/tab.ts `confirmScripts`), behind its own toggle */
   whatRuns?: ConsentLine[]
-  actions?: ReactNode
+  /** A function gets what its own button needs to change `start`, which then has no line */
+  actions?: ReactNode | ((change: ChangeButton) => ReactNode)
   /** What there is to choose from, as a List under the message */
   children?: ReactNode
   /** The env file to offer, as a line of its own */
@@ -803,13 +813,16 @@ function SetupCard({
   role,
 }: SetupCardProps) {
   const [editing, setEditing] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const change = { ref: trigger, onClick: () => setEditing(true) }
+  const inActions = typeof actions === 'function'
   const content = (
     <>
       <Message
         icon={icon}
         tone={tone}
         heading={heading}
-        actions={editing && start ? undefined : actions}
+        actions={editing && start ? undefined : inActions ? actions(change) : actions}
         role={role}
       >
         {detail}
@@ -818,8 +831,13 @@ function SetupCard({
       <SetupLines
         env={env ?? null}
         start={start ?? null}
+        line={!inActions}
+        change={change}
         editing={editing}
-        onEditing={setEditing}
+        onDone={() => {
+          setEditing(false)
+          requestAnimationFrame(() => trigger.current?.focus())
+        }}
       />
       {whatRuns && <WhatRuns lines={whatRuns} />}
       {note && <TechnicalDetails text={note} />}
@@ -888,22 +906,22 @@ function WhatRuns({ lines }: { lines: ConsentLine[] }) {
 function SetupLines({
   env,
   start,
+  line,
+  change,
   editing,
-  onEditing,
+  onDone,
 }: {
   env: EnvSetup | null
   start: ProjectInfo | null
+  /** The start command has a line here, rather than a button among the card's own */
+  line: boolean
+  change: ChangeButton
   /** Whether the start command is being changed */
   editing: boolean
-  onEditing: (editing: boolean) => void
+  onDone: () => void
 }) {
-  const trigger = useRef<HTMLButtonElement>(null)
-  const finish = () => {
-    onEditing(false)
-    requestAnimationFrame(() => trigger.current?.focus())
-  }
-  if (editing && start) return <StartCommandForm project={start} onDone={finish} />
-  if (!env && !start) return null
+  if (editing && start) return <StartCommandForm project={start} onDone={onDone} />
+  if (!env && !(start && line)) return null
   return (
     <div className="flex flex-col">
       {env && (
@@ -913,16 +931,10 @@ function SetupLines({
           </span>
         </SetupLine>
       )}
-      {start && (
+      {start && line && (
         <SetupLine
           action={
-            <Button
-              ref={trigger}
-              variant="ghost"
-              size="sm"
-              bleed="end"
-              onClick={() => onEditing(true)}
-            >
+            <Button {...change} variant="ghost" size="sm" bleed="end">
               {hasDevServerConfig(start) || start.staticSite ? 'Change' : 'Set'}
             </Button>
           }
@@ -932,10 +944,10 @@ function SetupLines({
           </span>
           {isAttachedProject(start) ? (
             <span
-              className="min-w-0 truncate text-small text-fg"
-              title={`Attached to ${start.custom.url}`}
+              className="min-w-0 truncate font-mono text-small text-fg"
+              title={start.custom.url}
             >
-              Attached to <span className="font-mono">{start.custom.url}</span>
+              {start.custom.url}
             </span>
           ) : start.devCommand ? (
             <span
@@ -974,18 +986,17 @@ const START_FIELDS = {
 }
 
 /**
- * How Gui starts the app, when what it found isn't right: either a managed shell command
- * (any, not only a package.json script), or attaching to an already-running loopback server.
+ * How Gui starts the app, when what it found isn't right: a command (any, not only a
+ * package.json script), or the address of a dev server the user already runs.
  */
 function StartCommandForm({ project, onDone }: { project: ProjectInfo; onDone: () => void }) {
   const initialMode = isAttachedProject(project) ? 'attach' : 'spawn'
   const [mode, setMode] = useState<'spawn' | 'attach'>(initialMode)
-  const [command, setCommand] = useState(project.devCommand ?? '')
-  const [dir, setDir] = useState(project.appDir ?? '')
+  const spawn = isAttachStartCommand(project.custom) ? null : project.custom
+  const [command, setCommand] = useState(project.devCommand ?? spawn?.command ?? '')
+  const [dir, setDir] = useState(project.appDir ?? spawn?.dir ?? '')
   const [attachUrl, setAttachUrl] = useState(isAttachedProject(project) ? project.custom.url : '')
-  const [spawnUrl, setSpawnUrl] = useState(
-    isAttachedProject(project) ? '' : (project.custom?.url ?? ''),
-  )
+  const [spawnUrl, setSpawnUrl] = useState(spawn?.url ?? '')
   const [logFile, setLogFile] = useState(
     isAttachedProject(project) ? (project.custom.logFile ?? '') : '',
   )
@@ -1040,7 +1051,7 @@ function StartCommandForm({ project, onDone }: { project: ProjectInfo; onDone: (
           disabled={save.pending}
           onClick={() => setMode('attach')}
         >
-          Attach to URL
+          Already running
         </Button>
       </div>
       {mode === 'attach' ? (
@@ -1048,14 +1059,14 @@ function StartCommandForm({ project, onDone }: { project: ProjectInfo; onDone: (
           <Field
             label="Address"
             htmlFor={START_FIELDS.attachUrl}
-            hint={`A loopback address on ${THIS_COMPUTER}. Gui won’t start, stop, or restart this server.`}
+            hint={`An address on ${THIS_COMPUTER}, like http://localhost:3000.`}
             error={save.error?.includes('address') ? save.error : undefined}
           >
             <Input
               {...field}
               id={START_FIELDS.attachUrl}
               autoFocus
-              placeholder="http://localhost:4006"
+              placeholder="http://localhost:3000"
               value={attachUrl}
               onChange={(event) => setAttachUrl(event.target.value)}
             />
@@ -1063,7 +1074,7 @@ function StartCommandForm({ project, onDone }: { project: ProjectInfo; onDone: (
           <Field
             label="Log file"
             htmlFor={START_FIELDS.logFile}
-            hint="Optional path to tail for output (in this project or absolute)."
+            hint="Optional. Shows its output in Logs."
             error={
               save.error && /log file|in this project|one line/.test(save.error)
                 ? save.error
@@ -1133,7 +1144,7 @@ function StartCommandForm({ project, onDone }: { project: ProjectInfo; onDone: (
       )}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" variant="primary" loading={save.pending} disabled={!canSubmit}>
-          {mode === 'attach' ? 'Attach' : 'Save and start'}
+          {mode === 'attach' ? 'Connect' : 'Save and start'}
         </Button>
         <Button variant="ghost" disabled={save.pending} onClick={onDone}>
           Cancel

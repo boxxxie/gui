@@ -41,7 +41,7 @@ describe('validateStartCommandUrl', () => {
     expect(validateStartCommandUrl('http://[::1]:5173/')).toEqual({ url: 'http://[::1]:5173/' })
   })
 
-  test('rejects non-loopback addresses with a clear pointer to gui_open_url', () => {
+  test('rejects addresses on another machine, in words for a person', () => {
     for (const remote of [
       'http://mbp-strive:4000/design-system',
       'http://mbp-strive.taile0f16.ts.net:4000',
@@ -52,7 +52,7 @@ describe('validateStartCommandUrl', () => {
       expect('error' in checked).toBe(true)
       if ('error' in checked) {
         expect(checked.error).toContain('http://localhost:3000')
-        expect(checked.error).toContain('gui_open_url')
+        expect(checked.error).not.toContain('gui_open_url')
       }
     }
   })
@@ -92,7 +92,7 @@ describe('validateStartCommand attach mode', () => {
     )
     await expect(
       validateStartCommand(root, { mode: 'attach', url: 'http://example.com:4006' }),
-    ).rejects.toThrow('gui_open_url')
+    ).rejects.toThrow('address must be on')
   })
 
   test('validates optional logFile paths safely', async () => {
@@ -289,9 +289,9 @@ describe('DevServer.start with non-loopback custom URL', () => {
       await server.start('echo should-not-run', 'http://mbp-strive:4000/design-system')
       expect(server.state.status).toBe('exited')
       expect(server.state.url).toBeNull()
-      expect(server.state.errorLine).toContain('gui_open_url')
-      expect(server.state.lastLine).toContain('gui_open_url')
-      expect(server.logs()).toContain('gui_open_url')
+      expect(server.state.errorLine).toContain('address must be on')
+      expect(server.state.lastLine).toContain('address must be on')
+      expect(server.logs()).toContain('address must be on')
       expect(server.logs()).not.toContain('should-not-run')
     } finally {
       await server.dispose()

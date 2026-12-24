@@ -79,8 +79,8 @@ describe('attached external dev server descriptions', () => {
       devServer: attachedState(),
       preview: { url: 'http://127.0.0.1:4006/', error: null },
     })
-    expect(running).toContain('Status: attached at http://127.0.0.1:4006/')
-    expect(running).toContain('Mode: attached (managed outside Gui)')
+    expect(running).toContain('Status: connected to http://127.0.0.1:4006/')
+    expect(running).toContain('Gui doesn’t start or stop it')
     expect(running).toContain('Log file: log/dev.log')
     expect(running).not.toContain('Start command: none found')
     expect(running).not.toContain('Package manager:')
@@ -91,7 +91,7 @@ describe('attached external dev server descriptions', () => {
       devServer: attachedState({ status: 'starting', slow: true }),
       preview: { url: null, error: null },
     })
-    expect(waiting).toContain('Status: waiting for server at http://127.0.0.1:4006/')
+    expect(waiting).toContain('Status: waiting for the app at http://127.0.0.1:4006/')
     expect(waiting).toContain('Log file: none configured')
 
     const detached = describeServer({
@@ -100,7 +100,7 @@ describe('attached external dev server descriptions', () => {
       devServer: attachedState({ status: 'idle', attached: false, url: null }),
       preview: { url: null, error: null },
     })
-    expect(detached).toContain('Status: detached (http://127.0.0.1:4006/)')
+    expect(detached).toContain('Status: disconnected (http://127.0.0.1:4006/)')
   })
 
   test('startupFailure never reports a crash or missing script when attached', () => {
@@ -120,7 +120,7 @@ describe('attached external dev server descriptions', () => {
         devServer: attachedState({ status: 'starting', slow: true }),
         preview: { url: null, error: null },
       }),
-    ).toContain('Waiting for the external server')
+    ).toContain('Nothing answers at http://127.0.0.1:4006/ yet')
   })
 
   test('startupReport mentions attach mode as an option with tools', () => {

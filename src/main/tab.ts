@@ -220,6 +220,7 @@ import type { StillView } from './sheet-stills'
 import { getShellEnv } from './shell-env'
 import {
   MAX_START_COMMAND,
+  REMOTE_PREVIEW_HINT,
   resolveProject,
   saveStartCommand,
   validateStartCommand,
@@ -6269,16 +6270,16 @@ export class ProjectTab implements ChatPanelOwner {
       startupFailure(this.state) ??
       (attached
         ? devServer.status === 'running' && this.appShown
-          ? `Attached to the external server at ${devServer.url}, and the preview shows it. (Gui doesn’t start, stop, or restart the external server.)`
+          ? `Connected to the user's dev server at ${devServer.url}, and the preview shows it. (Gui doesn’t start or stop it.)`
           : devServer.status === 'running'
-            ? `Attached to the external server at ${devServer.url}; the preview is still loading. (Gui doesn’t start, stop, or restart it.)`
+            ? `Connected to the user's dev server at ${devServer.url}; the preview is still loading. (Gui doesn’t start or stop it.)`
             : devServer.status === 'starting'
-              ? `Waiting for the external server at ${devServer.url ?? (isAttachedProject(project) ? project.custom.url : 'the configured address')}. (Gui doesn’t start, stop, or restart it.)`
+              ? `Waiting for the user's dev server at ${devServer.url ?? (isAttachedProject(project) ? project.custom.url : 'the configured address')}. (Gui doesn’t start or stop it.)`
               : devServer.status === 'exited'
                 ? devServer.errorLine
-                  ? `Couldn’t attach: ${devServer.errorLine}`
-                  : 'Couldn’t attach to the external server.'
-                : 'Detached from the external server.'
+                  ? `Couldn’t connect: ${devServer.errorLine}`
+                  : 'Couldn’t connect to the dev server.'
+                : 'Disconnected from the dev server.'
         : devServer.status === 'running' && 'message' in device
           ? `The app is running at ${devServer.url}, but not on the phone. ${device.message}`
           : devServer.status === 'running' && this.appShown
@@ -6324,19 +6325,21 @@ export class ProjectTab implements ChatPanelOwner {
       await saveStartCommand(project.root, null)
       return this.restartForAgent()
     }
+    const checked = input.url?.trim() ? validateStartCommandUrl(input.url) : null
+    if (checked && 'error' in checked) throw new Error(`${checked.error} ${REMOTE_PREVIEW_HINT}`)
     const start = await validateStartCommand(project.root, input)
     if (start.mode === 'attach') {
       if (this.disposed) return 'The project was closed.'
       const logLine = start.logFile
-        ? `\n\nLog file (Gui will read the tail of this file for logs):\n\n${promptText(start.logFile, 1000)}`
+        ? `\n\nYour agent will also see the output in this log file:\n\n${promptText(start.logFile, 1000)}`
         : ''
       // Attach mode does not execute code from the project, so ask for confirmation without
       // persisting local code-execution trust via askToTrust().
       const { response } = await dialog.showMessageBox(this.host.win, {
         type: 'question',
-        message: `Attach ${promptName(project.name)} to an external dev server?`,
-        detail: `Your agent wants Gui to preview this project at ${promptText(start.url, 500)}.${logLine}\n\nGui won’t start, stop, or restart the external server. You can reset this in Settings.`,
-        buttons: ['Attach', 'Cancel'],
+        message: `Connect ${promptName(project.name)} to a dev server you already run?`,
+        detail: `Your agent wants Gui to show this project at ${promptText(start.url, 500)}.${logLine}\n\nGui won’t start or stop that server. You can go back in Settings.`,
+        buttons: ['Connect', 'Cancel'],
         // The agent asked, not the user: Return mustn't be what agrees.
         defaultId: 1,
         cancelId: 1,
@@ -7579,22 +7582,23 @@ export class ProjectTab implements ChatPanelOwner {
     const running = status === 'running' || status === 'starting'
     const showingLogs = this.state.drawer.open && this.state.drawer.tab === 'server'
     const template: MenuItemConstructorOptions[] = [
-      isAttached
-        ? running
-          ? { label: 'Reconnect to Dev Server', click: () => this.restartDevServer() }
-          : { label: 'Attach to Dev Server', click: () => this.startDevServer() }
-        : running
-          ? { label: 'Restart Dev Server', click: () => this.restartDevServer() }
-          : {
-              label: 'Start Dev Server',
-              enabled: hasDevServerConfig(this.state.project) || !!this.state.project?.staticSite,
-              click: () => this.startDevServer(),
-            },
-      {
-        label: isAttached ? 'Detach Dev Server' : 'Stop Dev Server',
-        enabled: running,
-        click: () => this.stopDevServer(),
-      },
+      ...(isAttached
+        ? [
+            running
+              ? { label: 'Disconnect from Dev Server', click: () => this.stopDevServer() }
+              : { label: 'Connect to Dev Server', click: () => this.startDevServer() },
+          ]
+        : [
+            running
+              ? { label: 'Restart Dev Server', click: () => this.restartDevServer() }
+              : {
+                  label: 'Start Dev Server',
+                  enabled:
+                    hasDevServerConfig(this.state.project) || !!this.state.project?.staticSite,
+                  click: () => this.startDevServer(),
+                },
+            { label: 'Stop Dev Server', enabled: running, click: () => this.stopDevServer() },
+          ]),
       { type: 'separator' },
       {
         label: showingLogs ? 'Hide Logs' : 'Show Logs',

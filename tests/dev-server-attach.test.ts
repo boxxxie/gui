@@ -80,7 +80,7 @@ describe('DevServer.attach lifecycle', () => {
       expect(running.command).toBeNull()
       expect(running.url).toBe(url)
       expect(running.errorLine).toBe('')
-      expect(dev.logs()).toContain('Managed outside Gui')
+      expect(dev.logs()).toContain('You run this dev server yourself')
     } finally {
       await dev.dispose()
     }
@@ -119,7 +119,7 @@ describe('DevServer.attach lifecycle', () => {
       )
       expect(waiting.attached).toBe(true)
       expect(waiting.cameUp).toBe(true)
-      expect(waiting.lastLine).toContain('Waiting for server at')
+      expect(waiting.lastLine).toContain('Waiting for your app at')
       expect(waiting.errorLine).toBe('')
       expect(states.some((s) => s.status === 'exited')).toBe(false)
 
@@ -147,7 +147,7 @@ describe('DevServer.attach lifecycle', () => {
       expect(dev.state.attached).toBe(false)
       expect(dev.state.url).toBeNull()
       expect(server.listening).toBe(true)
-      expect(dev.logs()).toContain('Detached')
+      expect(dev.logs()).toContain('Disconnected')
     } finally {
       await dev.dispose()
     }
@@ -159,7 +159,7 @@ describe('DevServer.attach lifecycle', () => {
       await dev.attach('http://example.com:4006/')
       expect(dev.state.status).toBe('exited')
       expect(dev.state.attached).toBe(false)
-      expect(dev.state.errorLine).toContain('gui_open_url')
+      expect(dev.state.errorLine).toContain('address must be on')
     } finally {
       await dev.dispose()
     }

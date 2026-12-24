@@ -150,7 +150,7 @@ function StartCommandRow({
       ? `Log: ${start.logFile}`
       : null
     : [start.dir, start.url].filter(Boolean).join(' · ')
-  const label = attached ? `Attached to ${start.url}` : start.command
+  const label = attached ? `Connects to ${start.url}` : start.command
   const commandTitle = where ? `${label} (${where})` : label
   return (
     <ListItem

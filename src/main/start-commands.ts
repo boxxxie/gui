@@ -65,7 +65,9 @@ export async function listStartCommands() {
   return Object.entries(await load()).flatMap(([root, start]) => (start ? [{ root, start }] : []))
 }
 
-/** Saves `start` for the project; null goes back to what Gui detects. */
+/**
+ * Saves `start` for the project; null goes back to what Gui detects.
+ */
 export async function saveStartCommand(root: string, start: StartCommand | null) {
   const path = await canonical(root)
   const main = start === null ? mainWorktreeRoot(path) : null
@@ -79,6 +81,10 @@ export async function saveStartCommand(root: string, start: StartCommand | null)
   })
 }
 
+/** For an agent, after that error; the user has no such tool. */
+export const REMOTE_PREVIEW_HINT =
+  'To preview a dev server on another machine, use Gui’s remote preview (gui_open_url) instead.'
+
 /**
  * Validates a folder-mode start command preview URL (must be loopback on this computer).
  * Used both when saving through Gui and before starting a server whose config was edited on disk.
@@ -88,7 +94,7 @@ export function validateStartCommandUrl(raw: string): { url: string } | { error:
   const withScheme = /^[a-z][\w+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
   if (!isLoopback(withScheme)) {
     return {
-      error: `The address must be on ${THIS_COMPUTER}, like http://localhost:3000. To preview a dev server on another machine, use Gui’s remote preview (gui_open_url) instead.`,
+      error: `The address must be on ${THIS_COMPUTER}, like http://localhost:3000.`,
     }
   }
   return { url: new URL(withScheme).toString() }

@@ -12,7 +12,7 @@ set -eu
 usage() {
   cat <<'EOF'
 usage: gui [folder]                                open a folder in Gui (default: the current one)
-       gui --url <url> [--log-file <path>] [dir]   attach a local loopback dev server to the folder/worktree
+       gui --url <url> [--log-file <path>] [dir]   open it and connect to a dev server you already run
        gui mcp                                     print Gui's MCP endpoint and setup instructions
        gui skill                                   print the skill that teaches coding agents to open projects in Gui
        gui skill setup                             install that skill for Claude Code, Codex and other agents
@@ -58,7 +58,7 @@ Gui opens a folder as a project, starts its dev server itself, and shows the pre
    ```
    If that fails too, Gui isn't installed. Tell the user, and stop.
 3. **Already-running local server (e.g. Phoenix, Rails, Docker):**
-   When the dev server is already managed outside Gui on loopback (such as `http://127.0.0.1:4006`), attach the current worktree directly from anywhere inside it:
+   When the user already runs the dev server on this machine (such as `http://127.0.0.1:4006`), connect Gui to it from anywhere inside the project. Gui never starts or stops that server:
    ```sh
    gui --url http://127.0.0.1:4006
    gui --url http://127.0.0.1:4006/marketplace/funds --log-file log/dev.log
@@ -76,7 +76,7 @@ Do **not** copy the repo to Gui's machine or edit `start-commands.json` to point
 
 ## Notes
 
-- Use `gui --url <loopback-url>` for externally managed local servers in the current worktree. For remote dev servers or non-loopback URLs, use Gui's MCP server (`gui mcp` → `gui_open_url`).
+- Use `gui --url <url>` for a dev server already running on this machine. For one on another machine, use Gui's MCP server (`gui mcp` → `gui_open_url`).
 EOF
 }
 
@@ -279,7 +279,7 @@ case "${1:-}" in
     exit 0
     ;;
   http://* | https://*)
-    echo "gui: bare URLs aren't supported. For a local loopback server in this worktree, run 'gui --url $1'. For a remote server, run 'gui mcp' and call gui_open_url with $1." >&2
+    echo "gui: bare URLs aren't supported. For a dev server running on this computer, run 'gui --url $1'. For a remote server, run 'gui mcp' and call gui_open_url with $1." >&2
     exit 1
     ;;
 esac

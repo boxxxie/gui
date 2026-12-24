@@ -767,13 +767,13 @@ async function openLaunchTarget(target: ProjectWindow | undefined, parsed: Parse
     if (!parsed.folder) {
       const message = 'Pass a project folder with --gui-url.'
       console.error('[gui]', message)
-      dialog.showErrorBox('Couldn’t attach dev server', message)
+      dialog.showErrorBox('Couldn’t connect to the dev server', message)
       return false
     }
     if (await canvasAt(parsed.folder)) {
-      const message = 'Canvases don’t have a dev server to attach.'
+      const message = 'Canvases don’t have a dev server to connect to.'
       console.error('[gui]', message)
-      dialog.showErrorBox('Couldn’t attach dev server', message)
+      dialog.showErrorBox('Couldn’t connect to the dev server', message)
       return false
     }
     const member = await findWorkspaceRoot(parsed.folder)
@@ -788,7 +788,7 @@ async function openLaunchTarget(target: ProjectWindow | undefined, parsed: Parse
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       console.error('[gui] invalid attach arguments:', message)
-      dialog.showErrorBox('Couldn’t attach dev server', message)
+      dialog.showErrorBox('Couldn’t connect to the dev server', message)
       return false
     }
     if (start.mode !== 'attach') return false
@@ -2115,7 +2115,6 @@ const START_SERVER_ITEM = 'start-dev-server'
 const RESTART_SERVER_ITEM = 'restart-dev-server'
 const STOP_SERVER_ITEM = 'stop-dev-server'
 const ATTACH_SERVER_ITEM = 'attach-dev-server'
-const RECONNECT_SERVER_ITEM = 'reconnect-dev-server'
 const DETACH_SERVER_ITEM = 'detach-dev-server'
 
 type SyncedItem = Pick<MenuItemConstructorOptions, 'checked' | 'enabled' | 'visible'>
@@ -2158,12 +2157,11 @@ function syncedItemStates(): Record<string, SyncedItem> {
         (hasDevServerConfig(tab?.state.project) || !!tab?.state.project?.staticSite),
     },
     [STOP_SERVER_ITEM]: { visible: !isAttached, enabled: serverRunning },
-    [RECONNECT_SERVER_ITEM]: { visible: isAttached && serverRunning, enabled: serverRunning },
     [ATTACH_SERVER_ITEM]: {
       visible: isAttached && !serverRunning,
       enabled: localProject && hasDevServerConfig(tab?.state.project),
     },
-    [DETACH_SERVER_ITEM]: { visible: isAttached, enabled: serverRunning },
+    [DETACH_SERVER_ITEM]: { visible: isAttached && serverRunning, enabled: serverRunning },
     [FOCUS_MODE_ITEM]: { checked: menuWindow()?.focusMode ?? false },
     [RULERS_ITEM]: { checked: getPrefs().rulers },
     [AUTO_MODE_ITEM]: { checked: tab?.autoApprove ?? false },
@@ -2499,20 +2497,14 @@ function buildMenu() {
           click: withWindow((w) => w.stopDevServer()),
         },
         {
-          id: RECONNECT_SERVER_ITEM,
-          label: 'Reconnect to Dev Server',
-          ...synced[RECONNECT_SERVER_ITEM],
-          click: withWindow((w) => w.restartDevServer()),
-        },
-        {
           id: ATTACH_SERVER_ITEM,
-          label: 'Attach to Dev Server',
+          label: 'Connect to Dev Server',
           ...synced[ATTACH_SERVER_ITEM],
           click: withWindow((w) => w.startDevServer()),
         },
         {
           id: DETACH_SERVER_ITEM,
-          label: 'Detach Dev Server',
+          label: 'Disconnect from Dev Server',
           ...synced[DETACH_SERVER_ITEM],
           click: withWindow((w) => w.stopDevServer()),
         },
