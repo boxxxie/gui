@@ -1013,6 +1013,10 @@ function StartCommandForm({ project, onDone }: { project: ProjectInfo; onDone: (
     autoCorrect: 'off',
     readOnly: save.pending,
   } as const
+  const pick = (next: 'spawn' | 'attach') => {
+    save.clear()
+    setMode(next)
+  }
   const canSubmit = mode === 'attach' ? Boolean(attachUrl.trim()) : Boolean(command.trim())
   return (
     <form
@@ -1026,6 +1030,8 @@ function StartCommandForm({ project, onDone }: { project: ProjectInfo; onDone: (
           void apply({ mode: 'spawn', command, dir, url: spawnUrl })
         }
       }}
+      // What was wrong may not be any more: it's checked again on saving.
+      onChange={save.clear}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !save.pending) onDone()
       }}
@@ -1038,7 +1044,7 @@ function StartCommandForm({ project, onDone }: { project: ProjectInfo; onDone: (
           aria-selected={mode === 'spawn'}
           variant={mode === 'spawn' ? 'secondary' : 'ghost'}
           disabled={save.pending}
-          onClick={() => setMode('spawn')}
+          onClick={() => pick('spawn')}
         >
           Start command
         </Button>
@@ -1049,7 +1055,7 @@ function StartCommandForm({ project, onDone }: { project: ProjectInfo; onDone: (
           aria-selected={mode === 'attach'}
           variant={mode === 'attach' ? 'secondary' : 'ghost'}
           disabled={save.pending}
-          onClick={() => setMode('attach')}
+          onClick={() => pick('attach')}
         >
           Already running
         </Button>
