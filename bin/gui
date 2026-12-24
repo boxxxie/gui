@@ -63,7 +63,7 @@ Gui opens a folder as a project, starts its dev server itself, and shows the pre
    gui --url http://127.0.0.1:4006
    gui --url http://127.0.0.1:4006/marketplace/funds --log-file log/dev.log
    ```
-   With `--url`, omitting the folder automatically resolves the current checkout or linked worktree root via `git rev-parse --show-toplevel`. On macOS, passing `--url` while Gui is already running is limited by `open --args`; cold-launching works.
+   With `--url`, omitting the folder automatically resolves the current checkout or linked worktree root via `git rev-parse --show-toplevel`.
 4. **Report back in one line:** which folder you opened and which branch it's on (`git branch --show-current`). If the folder is already open in Gui, its tab is brought forward. The command returns right away and can't confirm the app finished loading, so don't claim it did.
 
 ## Remote dev server or URL (another machine, e.g. over Tailscale)
@@ -424,7 +424,8 @@ if [ "$(uname)" = Darwin ]; then
       set -- "$@" "--gui-log-file=$log_file"
     fi
     set -- "$@" "$dir"
-    if ! open -b dev.gui.app "$@" 2>/dev/null; then
+    # -n: `open` drops --args when Gui is running. The second Gui hands them over and quits.
+    if ! open -n -b dev.gui.app "$@" 2>/dev/null; then
       echo "gui: Gui isn't installed. From its repo, run: bun run install-app" >&2
       exit 1
     fi

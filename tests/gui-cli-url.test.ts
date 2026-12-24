@@ -137,6 +137,36 @@ describe.skipIf(process.platform === 'win32')('bin/gui --url and worktree detect
     })
   })
 
+  test.skipIf(process.platform !== 'darwin')(
+    'on a Mac, --url starts a second Gui, which hands its arguments to the one running',
+    () => {
+      // A stand-in for `open`: on a Mac the real one would bring up the installed Gui.
+      const bin = join(root, 'bin')
+      mkdirSync(bin)
+      writeFileSync(join(bin, 'open'), `#!/bin/sh\nprintf '%s\\0' "$@" > "$ARGS_FILE"\n`, {
+        mode: 0o755,
+      })
+      const open = (args: string[]) => {
+        execFileSync('/bin/sh', [script, ...args], {
+          cwd: root,
+          env: { PATH: `${bin}:/usr/bin:/bin`, HOME: root, ARGS_FILE: argsFile },
+          stdio: 'ignore',
+        })
+        return readFileSync(argsFile, 'utf8').split('\0').filter(Boolean)
+      }
+      expect(open(['--url', 'localhost:4006', '--log-file', 'dev.log'])).toEqual([
+        '-n',
+        '-b',
+        'dev.gui.app',
+        '--args',
+        '--gui-url=localhost:4006',
+        `--gui-log-file=${join(root, 'dev.log')}`,
+        root,
+      ])
+      expect(open([])).toEqual(['-b', 'dev.gui.app', root])
+    },
+  )
+
   test('rejects spoofed loopback URLs, non-loopback --url, missing values, --log-file without --url, and unknown flags', () => {
     const fail = (args: string[]) => {
       try {
