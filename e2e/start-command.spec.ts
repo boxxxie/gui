@@ -75,7 +75,7 @@ test('a failed start offers the agent, and a start command set in Gui starts the
   expect(JSON.parse(readFileSync(file, 'utf8')).scripts.dev).toContain('exit 1')
 })
 
-test('attaching to an external loopback server previews, detaches without stopping it, and resets in Settings', async ({
+test('connecting to a server you already run previews it, disconnects without stopping it, and resets in Settings', async ({
   launch,
 }) => {
   const external = createServer((_req, res) => {
@@ -92,16 +92,33 @@ test('attaching to an external loopback server previews, detaches without stoppi
     await session.chrome.evaluate((target) => window.gui.openRecent(target), root)
     await session.waitForPreview()
 
-    // Attach via StartCommandForm in Attach to URL mode.
-    await session.chrome.evaluate(
-      (targetUrl) => window.gui.setStartCommand({ mode: 'attach', url: targetUrl, logFile: null }),
-      url,
-    )
+    const { chrome } = session
+    const own = { command: 'bun run dev --clearScreen false', dir: null, url: null }
+    await chrome.evaluate((start) => window.gui.setStartCommand(start), own)
+    await waitFor(async () => {
+      const { devServer } = await session.state()
+      return devServer.status === 'running' && devServer.command === own.command
+    }, 'own command running')
+    await chrome.evaluate(() => window.gui.stopDevServer())
+
+    // The form's error is about the address it was given: it goes once that changes.
+    const change = chrome.getByRole('button', { name: 'Change', exact: true })
+    await change.click()
+    await chrome.getByRole('tab', { name: 'Already running' }).click()
+    const address = chrome.locator('#attach-url')
+    const connect = chrome.getByRole('button', { name: 'Connect', exact: true })
+    const refused = chrome.getByText('The address must be on')
+    await address.fill('http://example.com:3000')
+    await connect.click()
+    await expect(refused).toBeVisible()
+    await address.fill(url)
+    await expect(refused).toHaveCount(0)
+    await connect.click()
     const attached = await waitFor(async () => {
       const state = await session.state()
       return state.devServer.attached && state.devServer.status === 'running' ? state : null
     }, 'attached external server running')
-    expect(attached.project?.custom).toEqual({ mode: 'attach', url, logFile: null })
+    expect(attached.project?.custom).toEqual({ mode: 'attach', url, logFile: null, previous: own })
     expect(attached.devServer.url).toBe(url)
     const previewed = await session.waitForPreview()
     expect(previewed.preview.url).toBe(url)
@@ -109,17 +126,22 @@ test('attaching to an external loopback server previews, detaches without stoppi
     expect(await previewPage.textContent('h1')).toContain('External Server OK')
 
     const saved = JSON.parse(readFileSync(join(userData, 'start-commands.json'), 'utf8'))
-    expect(saved[root]).toEqual({ mode: 'attach', url, logFile: null })
+    expect(saved[root]).toEqual({ mode: 'attach', url, logFile: null, previous: own })
 
-    // Detach stops polling without shutting down the external server.
+    // Disconnecting stops polling without shutting down the external server.
     await session.chrome.evaluate(() => window.gui.stopDevServer())
     await waitFor(async () => {
       const state = await session.state()
       return !state.devServer.attached && state.devServer.status === 'idle' ? state : null
-    }, 'detached state')
+    }, 'disconnected state')
     const stillUp = await fetch(url)
     expect(stillUp.ok).toBe(true)
     expect(await stillUp.text()).toContain('External Server OK')
+
+    // Going back offers the command that connecting took the place of.
+    await change.click()
+    await chrome.getByRole('tab', { name: 'Start command' }).click()
+    await expect(chrome.locator('#start-command')).toHaveValue(own.command)
 
     // Resetting clears the attach config from start-commands.json.
     await session.chrome.evaluate(() => window.gui.setStartCommand(null))
