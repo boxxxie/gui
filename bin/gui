@@ -11,7 +11,7 @@ set -eu
 
 usage() {
   cat <<'EOF'
-usage: gui [folder]                                open a folder in Gui (default: current worktree/folder)
+usage: gui [folder]                                open a folder in Gui (default: the current one)
        gui --url <url> [--log-file <path>] [dir]   attach a local loopback dev server to the folder/worktree
        gui mcp                                     print Gui's MCP endpoint and setup instructions
        gui skill                                   print the skill that teaches coding agents to open projects in Gui
@@ -407,10 +407,8 @@ if [ -n "$dir_arg" ]; then
   dir="$dir_arg"
 elif [ -n "$attach_url" ]; then
   dir=$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)
-elif [ -f ./canvas.json ] || [ -f ./package.json ]; then
-  dir="$caller_cwd"
 else
-  dir=$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)
+  dir="$caller_cwd"
 fi
 
 if [ ! -d "$dir" ]; then

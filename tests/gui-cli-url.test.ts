@@ -104,10 +104,10 @@ describe.skipIf(process.platform === 'win32')('bin/gui --url and worktree detect
       ])
     })
 
-    test('keeps pwd for package.json/canvas.json without --url, and uses worktree root otherwise', async () => {
+    test('opens the folder it runs in without --url, whatever is in it', async () => {
       const { wtRepo, subDir } = setupRepoWithWorktree()
       runGui([], subDir)
-      expect(await readArgs()).toEqual([wtRepo])
+      expect(await readArgs()).toEqual([subDir])
 
       rmSync(argsFile, { force: true })
       const appDir = join(wtRepo, 'apps', 'web')
