@@ -1,4 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { waitFor } from './helpers/env'
 import { expect, test } from './helpers/test'
@@ -71,4 +73,63 @@ test('a failed start offers the agent, and a start command set in Gui starts the
   const saved = JSON.parse(readFileSync(join(userData, 'start-commands.json'), 'utf8'))
   expect(saved[root]).toEqual({ command: 'bun run dev:real', dir: null, url: null })
   expect(JSON.parse(readFileSync(file, 'utf8')).scripts.dev).toContain('exit 1')
+})
+
+test('attaching to an external loopback server previews, detaches without stopping it, and resets in Settings', async ({
+  launch,
+}) => {
+  const external = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' })
+    res.end('<!doctype html><title>External Phoenix</title><h1>External Server OK</h1>')
+  })
+  await new Promise<void>((resolve) => external.listen(0, '127.0.0.1', () => resolve()))
+  const { port } = external.address() as AddressInfo
+  const url = `http://127.0.0.1:${port}/`
+
+  try {
+    const session = await launch({ fixture: 'vite', open: 'recent' })
+    const { root, userData } = session.fixture
+    await session.chrome.evaluate((target) => window.gui.openRecent(target), root)
+    await session.waitForPreview()
+
+    // Attach via StartCommandForm in Attach to URL mode.
+    await session.chrome.evaluate(
+      (targetUrl) => window.gui.setStartCommand({ mode: 'attach', url: targetUrl, logFile: null }),
+      url,
+    )
+    const attached = await waitFor(async () => {
+      const state = await session.state()
+      return state.devServer.attached && state.devServer.status === 'running' ? state : null
+    }, 'attached external server running')
+    expect(attached.project?.custom).toEqual({ mode: 'attach', url, logFile: null })
+    expect(attached.devServer.url).toBe(url)
+    const previewed = await session.waitForPreview()
+    expect(previewed.preview.url).toBe(url)
+    const previewPage = await session.previewPage()
+    expect(await previewPage.textContent('h1')).toContain('External Server OK')
+
+    const saved = JSON.parse(readFileSync(join(userData, 'start-commands.json'), 'utf8'))
+    expect(saved[root]).toEqual({ mode: 'attach', url, logFile: null })
+
+    // Detach stops polling without shutting down the external server.
+    await session.chrome.evaluate(() => window.gui.stopDevServer())
+    await waitFor(async () => {
+      const state = await session.state()
+      return !state.devServer.attached && state.devServer.status === 'idle' ? state : null
+    }, 'detached state')
+    const stillUp = await fetch(url)
+    expect(stillUp.ok).toBe(true)
+    expect(await stillUp.text()).toContain('External Server OK')
+
+    // Resetting clears the attach config from start-commands.json.
+    await session.chrome.evaluate(() => window.gui.setStartCommand(null))
+    await waitFor(async () => {
+      const state = await session.state()
+      return state.project?.custom === null ? state : null
+    }, 'attach config cleared')
+    const afterReset = JSON.parse(readFileSync(join(userData, 'start-commands.json'), 'utf8'))
+    expect(afterReset[root]).toBeUndefined()
+  } finally {
+    await new Promise<void>((resolve) => external.close(() => resolve()))
+  }
 })

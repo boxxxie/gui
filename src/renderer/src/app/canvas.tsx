@@ -14,6 +14,8 @@ import { IS_MAC, THIS_COMPUTER, YOUR_COMPUTER } from '../../../shared/platform'
 import {
   type ConsentLine,
   frameLabel,
+  hasDevServerConfig,
+  isAttachedProject,
   type ProjectInfo,
   type ProjectSetup,
   type ProjectTemplate,
@@ -448,6 +450,52 @@ function CanvasMessage({ state }: { state: WindowState }) {
     )
   }
 
+  const attached = devServer.attached || isAttachedProject(project)
+  const attachedUrl = isAttachedProject(project) ? project.custom.url : devServer.url
+
+  if (attached && devServer.status === 'starting') {
+    return (
+      <SetupCard
+        icon="loading"
+        heading="Waiting for your app…"
+        detail={
+          attachedUrl
+            ? `Waiting for ${attachedUrl} on ${THIS_COMPUTER}. Managed outside Gui.`
+            : `Waiting for your external server on ${THIS_COMPUTER}. Managed outside Gui.`
+        }
+        note={devServer.lastLine}
+        actions={
+          <>
+            <Button variant="primary" onClick={() => gui.restartDevServer()}>
+              Reconnect
+            </Button>
+            <LogsToggle open={logsOpen} />
+          </>
+        }
+        start={project}
+      />
+    )
+  }
+
+  if (attached && devServer.status === 'idle' && !preview.visible) {
+    return (
+      <SetupCard
+        icon={Info}
+        heading={attachedUrl ? `Detached from ${attachedUrl}` : 'Detached from external server'}
+        detail="Your external server is still managed outside Gui."
+        actions={
+          <>
+            <Button variant="primary" onClick={() => gui.startDevServer()}>
+              Reconnect
+            </Button>
+            <LogsToggle open={logsOpen} />
+          </>
+        }
+        start={project}
+      />
+    )
+  }
+
   if (devServer.status === 'starting' && devServer.slow) {
     return (
       <SetupCard
@@ -481,7 +529,7 @@ function CanvasMessage({ state }: { state: WindowState }) {
     )
   }
 
-  if (!project.devCommand && !project.staticSite && !preview.url) {
+  if (!hasDevServerConfig(project) && !project.staticSite && !preview.url) {
     // A `start` that serves a production build (`next start`) needs a build, and doesn't
     // update as the agent edits: Gui passed it over, and says so.
     const production = project.productionScript
@@ -875,12 +923,21 @@ function SetupLines({
               bleed="end"
               onClick={() => onEditing(true)}
             >
-              {start.devCommand || start.staticSite ? 'Change' : 'Set'}
+              {hasDevServerConfig(start) || start.staticSite ? 'Change' : 'Set'}
             </Button>
           }
         >
-          <span className="shrink-0 text-muted">Dev server command</span>
-          {start.devCommand ? (
+          <span className="shrink-0 text-muted">
+            {isAttachedProject(start) ? 'Dev server' : 'Dev server command'}
+          </span>
+          {isAttachedProject(start) ? (
+            <span
+              className="min-w-0 truncate text-small text-fg"
+              title={`Attached to ${start.custom.url}`}
+            >
+              Attached to <span className="font-mono">{start.custom.url}</span>
+            </span>
+          ) : start.devCommand ? (
             <span
               className="min-w-0 truncate font-mono text-small text-fg"
               title={start.custom ? `${start.devCommand} (set in Gui)` : start.devCommand}
@@ -908,17 +965,30 @@ function SetupLine({ action, children }: { action: ReactNode; children: ReactNod
   )
 }
 
-const START_FIELDS = { command: 'start-command', dir: 'start-dir', url: 'start-url' }
+const START_FIELDS = {
+  command: 'start-command',
+  dir: 'start-dir',
+  url: 'start-url',
+  attachUrl: 'attach-url',
+  logFile: 'attach-log-file',
+}
 
 /**
- * How Gui starts the app, when what it found isn't right: a command (any, not only a
- * package.json script), the folder it runs in, and the address for a server that doesn't
- * print one. Saving starts the app with it, and Gui uses it whenever the project opens.
+ * How Gui starts the app, when what it found isn't right: either a managed shell command
+ * (any, not only a package.json script), or attaching to an already-running loopback server.
  */
 function StartCommandForm({ project, onDone }: { project: ProjectInfo; onDone: () => void }) {
+  const initialMode = isAttachedProject(project) ? 'attach' : 'spawn'
+  const [mode, setMode] = useState<'spawn' | 'attach'>(initialMode)
   const [command, setCommand] = useState(project.devCommand ?? '')
   const [dir, setDir] = useState(project.appDir ?? '')
-  const [url, setUrl] = useState(project.custom?.url ?? '')
+  const [attachUrl, setAttachUrl] = useState(isAttachedProject(project) ? project.custom.url : '')
+  const [spawnUrl, setSpawnUrl] = useState(
+    isAttachedProject(project) ? '' : (project.custom?.url ?? ''),
+  )
+  const [logFile, setLogFile] = useState(
+    isAttachedProject(project) ? (project.custom.logFile ?? '') : '',
+  )
   const save = useAction()
   const apply = (start: Parameters<typeof gui.setStartCommand>[0]) =>
     save.run(async () => {
@@ -932,65 +1002,138 @@ function StartCommandForm({ project, onDone }: { project: ProjectInfo; onDone: (
     autoCorrect: 'off',
     readOnly: save.pending,
   } as const
+  const canSubmit = mode === 'attach' ? Boolean(attachUrl.trim()) : Boolean(command.trim())
   return (
     <form
       className="flex flex-col gap-3"
       onSubmit={(event) => {
         event.preventDefault()
-        if (command.trim() && !save.pending) void apply({ command, dir, url })
+        if (!canSubmit || save.pending) return
+        if (mode === 'attach') {
+          void apply({ mode: 'attach', url: attachUrl, logFile: logFile.trim() || null })
+        } else {
+          void apply({ mode: 'spawn', command, dir, url: spawnUrl })
+        }
       }}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !save.pending) onDone()
       }}
     >
-      <Field
-        label="Dev server command"
-        htmlFor={START_FIELDS.command}
-        hint="Runs in your shell, like a script in package.json."
-      >
-        <Input
-          {...field}
-          id={START_FIELDS.command}
-          autoFocus
-          placeholder="npm run dev"
-          value={command}
-          onChange={(event) => setCommand(event.target.value)}
-        />
-      </Field>
-      <Field
-        label="Folder"
-        htmlFor={START_FIELDS.dir}
-        hint="In the project. Empty for its root."
-        error={save.error?.includes('isn’t a folder') ? save.error : undefined}
-      >
-        <Input
-          {...field}
-          id={START_FIELDS.dir}
-          placeholder="apps/web"
-          value={dir}
-          onChange={(event) => setDir(event.target.value)}
-        />
-      </Field>
-      <Field
-        label="Address"
-        htmlFor={START_FIELDS.url}
-        hint="Only if your app doesn’t print its address."
-        error={save.error?.includes('address must') ? save.error : undefined}
-      >
-        <Input
-          {...field}
-          id={START_FIELDS.url}
-          placeholder="http://localhost:3000"
-          value={url}
-          onChange={(event) => setUrl(event.target.value)}
-        />
-      </Field>
-      {save.error && !/isn’t a folder|address must/.test(save.error) && (
-        <InlineError>{save.error}</InlineError>
+      <div className="flex gap-1" role="tablist" aria-label="Dev server mode">
+        <Button
+          type="button"
+          size="sm"
+          role="tab"
+          aria-selected={mode === 'spawn'}
+          variant={mode === 'spawn' ? 'secondary' : 'ghost'}
+          disabled={save.pending}
+          onClick={() => setMode('spawn')}
+        >
+          Start command
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          role="tab"
+          aria-selected={mode === 'attach'}
+          variant={mode === 'attach' ? 'secondary' : 'ghost'}
+          disabled={save.pending}
+          onClick={() => setMode('attach')}
+        >
+          Attach to URL
+        </Button>
+      </div>
+      {mode === 'attach' ? (
+        <>
+          <Field
+            label="Address"
+            htmlFor={START_FIELDS.attachUrl}
+            hint={`A loopback address on ${THIS_COMPUTER}. Gui won’t start, stop, or restart this server.`}
+            error={save.error?.includes('address') ? save.error : undefined}
+          >
+            <Input
+              {...field}
+              id={START_FIELDS.attachUrl}
+              autoFocus
+              placeholder="http://localhost:4006"
+              value={attachUrl}
+              onChange={(event) => setAttachUrl(event.target.value)}
+            />
+          </Field>
+          <Field
+            label="Log file"
+            htmlFor={START_FIELDS.logFile}
+            hint="Optional path to tail for output (in this project or absolute)."
+            error={
+              save.error && /log file|in this project|one line/.test(save.error)
+                ? save.error
+                : undefined
+            }
+          >
+            <Input
+              {...field}
+              id={START_FIELDS.logFile}
+              placeholder="log/dev.log"
+              value={logFile}
+              onChange={(event) => setLogFile(event.target.value)}
+            />
+          </Field>
+          {save.error && !/address|log file|in this project|one line/.test(save.error) && (
+            <InlineError>{save.error}</InlineError>
+          )}
+        </>
+      ) : (
+        <>
+          <Field
+            label="Dev server command"
+            htmlFor={START_FIELDS.command}
+            hint="Runs in your shell, like a script in package.json."
+          >
+            <Input
+              {...field}
+              id={START_FIELDS.command}
+              autoFocus
+              placeholder="npm run dev"
+              value={command}
+              onChange={(event) => setCommand(event.target.value)}
+            />
+          </Field>
+          <Field
+            label="Folder"
+            htmlFor={START_FIELDS.dir}
+            hint="In the project. Empty for its root."
+            error={save.error?.includes('isn’t a folder') ? save.error : undefined}
+          >
+            <Input
+              {...field}
+              id={START_FIELDS.dir}
+              placeholder="apps/web"
+              value={dir}
+              onChange={(event) => setDir(event.target.value)}
+            />
+          </Field>
+          <Field
+            label="Address"
+            htmlFor={START_FIELDS.url}
+            hint="Only if your app doesn’t print its address."
+            error={save.error?.includes('address must') ? save.error : undefined}
+          >
+            <Input
+              {...field}
+              id={START_FIELDS.url}
+              placeholder="http://localhost:3000"
+              value={spawnUrl}
+              onChange={(event) => setSpawnUrl(event.target.value)}
+            />
+          </Field>
+          {save.error && !/isn’t a folder|address must/.test(save.error) && (
+            <InlineError>{save.error}</InlineError>
+          )}
+        </>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" variant="primary" loading={save.pending} disabled={!command.trim()}>
-          Save and start
+        <Button type="submit" variant="primary" loading={save.pending} disabled={!canSubmit}>
+          {mode === 'attach' ? 'Attach' : 'Save and start'}
         </Button>
         <Button variant="ghost" disabled={save.pending} onClick={onDone}>
           Cancel

@@ -16,6 +16,8 @@ import {
   type AgentId,
   type DrawerTab,
   drawerNeighbor,
+  hasDevServerConfig,
+  isAttachedProject,
   type TerminalId,
   type WindowState,
 } from '../../../shared/types'
@@ -124,10 +126,18 @@ export function Drawer({ state }: { state: WindowState }) {
   const shown = drawer.tab ?? 'server'
   const failed = crashed(state)
   const outside = stoppedOutside(state)
+  const attached = state.devServer.attached || isAttachedProject(project)
+  const attachedUrl = isAttachedProject(project) ? project.custom.url : state.devServer.url
   const serverRunning =
     !state.remote && (state.devServer.status === 'running' || state.devServer.status === 'starting')
   const serverStartable =
-    !state.remote && !serverRunning && !failed && !!(project.devCommand || project.staticSite)
+    !state.remote &&
+    !serverRunning &&
+    !failed &&
+    (hasDevServerConfig(project) || !!project.staticSite)
+  const serverCommandLabel = attached
+    ? (attachedUrl ?? undefined)
+    : (state.devServer.command ?? undefined)
   const exited = terminals.find((terminal) => terminal.id === shown)?.exited ?? false
 
   const tabs: TabEntry[] = [
@@ -164,6 +174,8 @@ export function Drawer({ state }: { state: WindowState }) {
     <>
       {!drawn &&
         !state.focusMode &&
+        !attached &&
+        hasDevServerConfig(project) &&
         state.devServer.status === 'exited' &&
         state.preview.visible && (
           <StoppedBar crashed={failed} outside={outside} agentId={state.agentId} />
@@ -291,10 +303,10 @@ export function Drawer({ state }: { state: WindowState }) {
               {shown === 'server' ? (
                 <>
                   <span
-                    title={state.devServer.command ?? undefined}
+                    title={serverCommandLabel}
                     className="min-w-0 truncate font-mono text-caption text-subtle"
                   >
-                    {state.devServer.command}
+                    {serverCommandLabel}
                   </span>
                   {failed && (
                     <>
@@ -311,19 +323,19 @@ export function Drawer({ state }: { state: WindowState }) {
                         variant="ghost"
                         size="sm"
                         icon={RotateCw}
-                        title="Restart dev server"
+                        title={attached ? 'Reconnect to dev server' : 'Restart dev server'}
                         onClick={() => gui.restartDevServer()}
                       >
-                        Restart
+                        {attached ? 'Reconnect' : 'Restart'}
                       </Button>
                       <Button
                         variant="ghost"
                         size="sm"
                         icon={Square}
-                        title="Stop dev server"
+                        title={attached ? 'Detach dev server' : 'Stop dev server'}
                         onClick={() => gui.stopDevServer()}
                       >
-                        Stop
+                        {attached ? 'Detach' : 'Stop'}
                       </Button>
                     </div>
                   )}
@@ -332,10 +344,10 @@ export function Drawer({ state }: { state: WindowState }) {
                       variant="secondary"
                       size="sm"
                       icon={Play}
-                      title="Start dev server"
+                      title={attached ? 'Attach to dev server' : 'Start dev server'}
                       onClick={() => gui.startDevServer()}
                     >
-                      Start
+                      {attached ? 'Attach' : 'Start'}
                     </Button>
                   )}
                 </>

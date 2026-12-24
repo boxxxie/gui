@@ -64,8 +64,10 @@ import {
 } from '../shared/tooltip'
 import {
   type CustomAgentEntry,
+  hasDevServerConfig,
   type ImageAttachment,
   isAgentId,
+  isAttachedProject,
   isChatForm,
   isChatGrab,
   isCustomViewport,
@@ -135,6 +137,7 @@ import {
   stringRequestArgs,
 } from './ipc-handler'
 import { stopKeepAwake, watchKeepAwake } from './keep-awake'
+import { type ParsedLaunchArgs, parseLaunchArgs } from './launch-args'
 import { isLoopback, nextDevOrigin } from './loopback'
 import { preloadMcpSdk } from './mcp-server'
 import { chatWillHide, terminalWillHide } from './menu-toggles'
@@ -200,6 +203,7 @@ import {
   watchSettings,
 } from './settings'
 import { getShellEnv, onShellEnvArrived } from './shell-env'
+import { saveStartCommand, validateStartCommand } from './start-commands'
 import { PREVIEW_PARTITION, REMOTE_PREVIEW_PARTITION } from './storage'
 import { getSymbols } from './symbols'
 import { systemName } from './system-name'
@@ -721,9 +725,9 @@ async function showRecentBoardMenu(win: ProjectWindow, id: string, at?: { x: num
  * worktree chosen in the toolbar: a folder already open shows its tab instead of starting a
  * second dev server.
  */
-async function openOrShow(root: string, target = focusedWindow()) {
+async function openOrShow(root: string, target?: ProjectWindow) {
   const canvas = await canvasAt(root)
-  if (canvas) return openCanvasAt(target, canvas)
+  if (canvas) return openCanvasAt(target ?? focusedWindow(), canvas)
   const member = await findWorkspaceRoot(root)
   const real = member?.root ?? (await canonical(root))
   const tab = allTabs().find((tab) => {
@@ -732,22 +736,78 @@ async function openOrShow(root: string, target = focusedWindow()) {
     return !member || appDir === member.appDir
   })
   const win = tab && allWindows().find((win) => win.tabs.includes(tab))
-  if (!tab || !win) return openSafely(target, root)
+  if (!tab || !win) return openSafely(target ?? focusedWindow(), root)
   win.showTab(tab)
   if (win.win.isMinimized()) win.win.restore()
   focusWindow(win.win, { steal: true })
 }
 
-function folderFromArgs(argv: readonly string[], cwd: string) {
-  if (!app.isPackaged) return null
-  for (const arg of argv.slice(1).reverse()) {
-    if (arg.startsWith('-')) continue
-    const path = resolve(cwd, arg)
-    try {
-      if (statSync(path).isDirectory()) return path
-    } catch {}
+const isDirectorySync = (path: string) => {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
   }
-  return null
+}
+
+function launchArgs(argv: readonly string[], cwd: string): ParsedLaunchArgs {
+  return parseLaunchArgs(argv, cwd, {
+    allowPositionalFolder: app.isPackaged && !IS_MAC,
+    isDirectory: isDirectorySync,
+  })
+}
+
+async function openLaunchTarget(target: ProjectWindow | undefined, parsed: ParsedLaunchArgs) {
+  if (parsed.error) {
+    console.error('[gui] invalid launch arguments:', parsed.error)
+    dialog.showErrorBox('Couldn’t open project', parsed.error)
+    return false
+  }
+  if (parsed.attach) {
+    if (!parsed.folder) {
+      const message = 'Pass a project folder with --gui-url.'
+      console.error('[gui]', message)
+      dialog.showErrorBox('Couldn’t attach dev server', message)
+      return false
+    }
+    if (await canvasAt(parsed.folder)) {
+      const message = 'Canvases don’t have a dev server to attach.'
+      console.error('[gui]', message)
+      dialog.showErrorBox('Couldn’t attach dev server', message)
+      return false
+    }
+    const member = await findWorkspaceRoot(parsed.folder)
+    const root = member?.root ?? (await canonical(parsed.folder))
+    let start: Awaited<ReturnType<typeof validateStartCommand>>
+    try {
+      start = await validateStartCommand(root, {
+        mode: 'attach',
+        url: parsed.attach.url,
+        logFile: parsed.attach.logFile,
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.error('[gui] invalid attach arguments:', message)
+      dialog.showErrorBox('Couldn’t attach dev server', message)
+      return false
+    }
+    if (start.mode !== 'attach') return false
+    await saveStartCommand(root, start)
+    const tab = allTabs().find((each) => each.projectRoot === root)
+    const win = tab && allWindows().find((each) => each.tabs.includes(tab))
+    if (tab && win) {
+      win.showTab(tab)
+      if (win.win.isMinimized()) win.win.restore()
+      focusWindow(win.win, { steal: true })
+      tab.attachFromCli(start.url)
+    } else {
+      openSafely(target ?? focusedWindow(), root)
+    }
+    return true
+  }
+  if (!parsed.folder) return false
+  await openOrShow(parsed.folder, target)
+  return true
 }
 
 /** From the menu bar: the focused window, or the last one, or a new one. */
@@ -771,9 +831,18 @@ function tabFor(event: IpcMainEvent | IpcMainInvokeEvent) {
 const isString = (value: unknown): value is string => typeof value === 'string'
 const isStartCommandInput = (value: unknown): value is StartCommandInput => {
   if (!value || typeof value !== 'object') return false
-  const { command, dir, url } = value as Record<string, unknown>
+  const { mode, command, dir, url, logFile } = value as Record<string, unknown>
   const optional = (field: unknown) => field === undefined || field === null || isString(field)
-  return isString(command) && optional(dir) && optional(url)
+  if (mode === 'attach') {
+    return (
+      isString(url) &&
+      (command === undefined || isString(command)) &&
+      optional(dir) &&
+      optional(logFile)
+    )
+  }
+  if (mode !== undefined && mode !== 'spawn') return false
+  return isString(command) && optional(dir) && optional(url) && optional(logFile)
 }
 const isNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
@@ -2045,6 +2114,9 @@ const HIDE_TERMINAL_ITEM = 'hide-terminal'
 const START_SERVER_ITEM = 'start-dev-server'
 const RESTART_SERVER_ITEM = 'restart-dev-server'
 const STOP_SERVER_ITEM = 'stop-dev-server'
+const ATTACH_SERVER_ITEM = 'attach-dev-server'
+const RECONNECT_SERVER_ITEM = 'reconnect-dev-server'
+const DETACH_SERVER_ITEM = 'detach-dev-server'
 
 type SyncedItem = Pick<MenuItemConstructorOptions, 'checked' | 'enabled' | 'visible'>
 
@@ -2068,6 +2140,8 @@ function syncedItemStates(): Record<string, SyncedItem> {
     chatWillHide({ chatVisible: tab.state.chatVisible, poppedOut: !!tab.popoutWindow, focusMode })
   const hideTerminal = !!tab && terminalWillHide({ drawerOpen: tab.state.drawer.open, focusMode })
   const localProject = !!tab?.state.project && !tab.state.remote
+  const isAttached =
+    localProject && (tab.state.devServer.attached || isAttachedProject(tab.state.project))
   const serverRunning =
     localProject &&
     (tab.state.devServer.status === 'running' || tab.state.devServer.status === 'starting')
@@ -2076,12 +2150,20 @@ function syncedItemStates(): Record<string, SyncedItem> {
     [HIDE_CHAT_ITEM]: { visible: hideChat },
     [SHOW_TERMINAL_ITEM]: { visible: !hideTerminal },
     [HIDE_TERMINAL_ITEM]: { visible: hideTerminal },
-    [RESTART_SERVER_ITEM]: { visible: serverRunning, enabled: serverRunning },
+    [RESTART_SERVER_ITEM]: { visible: !isAttached && serverRunning, enabled: serverRunning },
     [START_SERVER_ITEM]: {
-      visible: !serverRunning,
-      enabled: localProject && !!(tab?.state.project?.devCommand || tab?.state.project?.staticSite),
+      visible: !isAttached && !serverRunning,
+      enabled:
+        localProject &&
+        (hasDevServerConfig(tab?.state.project) || !!tab?.state.project?.staticSite),
     },
-    [STOP_SERVER_ITEM]: { enabled: serverRunning },
+    [STOP_SERVER_ITEM]: { visible: !isAttached, enabled: serverRunning },
+    [RECONNECT_SERVER_ITEM]: { visible: isAttached && serverRunning, enabled: serverRunning },
+    [ATTACH_SERVER_ITEM]: {
+      visible: isAttached && !serverRunning,
+      enabled: localProject && hasDevServerConfig(tab?.state.project),
+    },
+    [DETACH_SERVER_ITEM]: { visible: isAttached, enabled: serverRunning },
     [FOCUS_MODE_ITEM]: { checked: menuWindow()?.focusMode ?? false },
     [RULERS_ITEM]: { checked: getPrefs().rulers },
     [AUTO_MODE_ITEM]: { checked: tab?.autoApprove ?? false },
@@ -2416,6 +2498,24 @@ function buildMenu() {
           ...synced[STOP_SERVER_ITEM],
           click: withWindow((w) => w.stopDevServer()),
         },
+        {
+          id: RECONNECT_SERVER_ITEM,
+          label: 'Reconnect to Dev Server',
+          ...synced[RECONNECT_SERVER_ITEM],
+          click: withWindow((w) => w.restartDevServer()),
+        },
+        {
+          id: ATTACH_SERVER_ITEM,
+          label: 'Attach to Dev Server',
+          ...synced[ATTACH_SERVER_ITEM],
+          click: withWindow((w) => w.startDevServer()),
+        },
+        {
+          id: DETACH_SERVER_ITEM,
+          label: 'Detach Dev Server',
+          ...synced[DETACH_SERVER_ITEM],
+          click: withWindow((w) => w.stopDevServer()),
+        },
         { type: 'separator' },
         ...item('nextPane', { click: withWindow((w) => w.focusPane(1)) }),
         ...item('previousPane', { click: withWindow((w) => w.focusPane(-1)) }),
@@ -2619,9 +2719,10 @@ if (!app.requestSingleInstanceLock()) {
   // it's usually done by the time the first project's dev server or agent needs it.
   void getShellEnv()
   app.on('second-instance', (_event, argv, cwd) => {
-    const folder = IS_MAC ? null : folderFromArgs(argv, cwd)
-    if (folder) void app.whenReady().then(() => openOrShow(folder))
-    else focusExistingWindow()
+    const parsed = launchArgs(argv, cwd)
+    if (parsed.error || parsed.attach || parsed.folder) {
+      void app.whenReady().then(() => openLaunchTarget(focusedWindow(), parsed))
+    } else focusExistingWindow()
   })
 
   app.on('open-file', (event, path) => {
@@ -2682,8 +2783,8 @@ if (!app.requestSingleInstanceLock()) {
     const launchChecks = agentHealth.checkOnLaunch(getPrefs().agentId)
     const initial = !app.isPackaged ? process.env.GUI_OPEN : undefined
     if (initial) openSafely(win, resolve(initial))
-    const folder = IS_MAC ? null : folderFromArgs(process.argv, process.cwd())
-    if (folder) openSafely(win, folder)
+    const parsed = launchArgs(process.argv, process.cwd())
+    if (parsed.error || parsed.attach || parsed.folder) void openLaunchTarget(win, parsed)
     afterFirstWindow(win.win, () => {
       // Then every other enabled agent, for the picker's search (see AGENT_SWEEP).
       if (AGENT_SWEEP) void launchChecks.then(() => agentHealth.checkInBackground())

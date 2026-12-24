@@ -1,10 +1,17 @@
-import { stat } from 'node:fs/promises'
-import { join, posix } from 'node:path'
+import { lstat, realpath, stat } from 'node:fs/promises'
+import { dirname, isAbsolute, join, posix, resolve } from 'node:path'
+import { app } from 'electron'
 import { THIS_COMPUTER } from '../shared/platform'
-import type { PackageManager, StartCommand, StartCommandInput } from '../shared/types'
+import {
+  isAttachStartCommand,
+  type PackageManager,
+  type StartCommand,
+  type StartCommandInput,
+} from '../shared/types'
 import { isLoopback } from './loopback'
 import { type DetectedProject, detectProject, realRelative, startsExpo } from './project'
 import { canonical, rootStore } from './root-store'
+import { mayHoldSecrets } from './secret-files'
 import { mainWorktreeRoot } from './worktree'
 
 /**
@@ -18,7 +25,11 @@ export const MAX_START_COMMAND = 2000
 
 const isStartCommand = (value: unknown): value is StartCommand => {
   if (!value || typeof value !== 'object') return false
-  const { command, dir, url } = value as Record<string, unknown>
+  const { mode, command, dir, url, logFile } = value as Record<string, unknown>
+  if (mode === 'attach') {
+    return typeof url === 'string' && (logFile === null || typeof logFile === 'string')
+  }
+  if (mode !== undefined && mode !== 'spawn') return false
   return (
     typeof command === 'string' &&
     (dir === null || typeof dir === 'string') &&
@@ -37,7 +48,7 @@ export async function getStartCommand(root: string): Promise<StartCommand | null
   if (Object.hasOwn(saved, path)) return saved[path] ?? null
   const main = mainWorktreeRoot(path)
   const inherited = main ? (saved[main] ?? null) : null
-  if (!inherited) return null
+  if (!inherited || isAttachStartCommand(inherited)) return null
   if (inherited.dir) {
     const dirPath = join(path, inherited.dir)
     const rel = await realRelative(path, dirPath)
@@ -83,6 +94,76 @@ export function validateStartCommandUrl(raw: string): { url: string } | { error:
   return { url: new URL(withScheme).toString() }
 }
 
+async function assertSafeLogPath(candidate: string, raw: string): Promise<void> {
+  if (mayHoldSecrets(candidate.replace(/\\/g, '/'))) {
+    throw new Error(`${raw} can’t be used as a dev server log file.`)
+  }
+  let userData: string | null = null
+  try {
+    userData = app.getPath('userData')
+  } catch {
+    userData = null
+  }
+  if (userData && (await realRelative(userData, candidate)) !== null) {
+    throw new Error(`${raw} can’t be used as a dev server log file.`)
+  }
+}
+
+/**
+ * Validates a relative log file path inside `root` without allowing `..` traversal or
+ * symlink escape through any existing ancestor directory.
+ */
+async function validateRelativeLogFile(root: string, raw: string): Promise<string> {
+  const normalized = posix.normalize(raw.split(/[\\/]/).join(posix.sep)).replace(/^\.\//, '')
+  if (
+    !normalized ||
+    normalized === '.' ||
+    normalized === '..' ||
+    normalized.startsWith('/') ||
+    normalized.startsWith('../') ||
+    normalized.endsWith('/')
+  ) {
+    throw new Error(`${raw} isn’t a file path in this project.`)
+  }
+  const target = join(root, ...normalized.split(posix.sep))
+  await assertSafeLogPath(target, raw)
+  // Walk up to the nearest existing ancestor so not-yet-created log files (e.g. log/dev.log)
+  // are allowed while symlinked directories pointing outside the project (including dangling
+  // symlinks) and paths beneath regular files are rejected.
+  let probe = target
+  while (true) {
+    let info: Awaited<ReturnType<typeof lstat>> | null = null
+    try {
+      info = await lstat(probe)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOTDIR') {
+        throw new Error(`${raw} isn’t a valid file path in this project.`)
+      }
+      if (code !== 'ENOENT') {
+        throw new Error(`${raw} isn’t in this project.`)
+      }
+    }
+    if (info) {
+      if (probe === target && info.isDirectory()) {
+        throw new Error(`${raw} is a folder, not a log file.`)
+      }
+      if (probe !== target && !info.isDirectory() && !info.isSymbolicLink()) {
+        throw new Error(`${raw} isn’t a valid file path in this project.`)
+      }
+      const rel = await realRelative(root, probe)
+      if (rel === null) throw new Error(`${raw} isn’t in this project.`)
+      const realProbe = await realpath(probe)
+      await assertSafeLogPath(realProbe, raw)
+      break
+    }
+    const parent = dirname(probe)
+    if (parent === probe) throw new Error(`${raw} isn’t in this project.`)
+    probe = parent
+  }
+  return normalized
+}
+
 /**
  * A start command as it's saved, or an error saying what's wrong with it. The folder must
  * really be in the project (a symlink on the way could lead out of it), and the address
@@ -92,7 +173,37 @@ export async function validateStartCommand(
   root: string,
   input: StartCommandInput,
 ): Promise<StartCommand> {
-  const command = input.command.trim()
+  if (input.mode === 'attach') {
+    const address = (input.url ?? '').trim()
+    if (!address) throw new Error('Enter the address where your app is running.')
+    const checked = validateStartCommandUrl(address)
+    if ('error' in checked) throw new Error(checked.error)
+
+    let logFile: string | null = null
+    const rawLog = (input.logFile ?? '').trim()
+    if (rawLog) {
+      if (/[\0\r\n]/.test(rawLog)) throw new Error('Put the log file path on one line.')
+      if (isAbsolute(rawLog)) {
+        const abs = resolve(rawLog)
+        await assertSafeLogPath(abs, rawLog)
+        const info = await lstat(abs).catch(() => null)
+        if (info?.isDirectory()) {
+          throw new Error(`${rawLog} is a folder, not a log file.`)
+        }
+        if (info) {
+          const realAbs = await realpath(abs).catch(() => null)
+          if (!realAbs) throw new Error(`${rawLog} can’t be used as a dev server log file.`)
+          await assertSafeLogPath(realAbs, rawLog)
+        }
+        logFile = abs
+      } else {
+        logFile = await validateRelativeLogFile(root, rawLog)
+      }
+    }
+    return { mode: 'attach', url: checked.url, logFile }
+  }
+
+  const command = (input.command ?? '').trim()
   if (!command) throw new Error('Enter the command that starts your app.')
   if (command.length > MAX_START_COMMAND) throw new Error('That command is too long.')
   if (/[\0\r\n]/.test(command)) throw new Error('Put the command on one line.')
@@ -133,6 +244,21 @@ export async function resolveProject(
     getStartCommand(root),
   ])
   if (!custom) return detected
+  if (isAttachStartCommand(custom)) {
+    return {
+      project: {
+        ...detected.project,
+        devCommand: null,
+        devScript: null,
+        appDir: null,
+        custom,
+        expo: null,
+      },
+      apps: detected.apps,
+      // Attached to an external server: there's nothing to choose.
+      choosing: false,
+    }
+  }
   return {
     project: {
       ...detected.project,

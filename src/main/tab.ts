@@ -85,7 +85,10 @@ import {
   type DrawerTab,
   drawerNeighbor,
   frameViewport,
+  hasDevServerConfig,
   type ImageAttachment,
+  isAttachedProject,
+  isAttachStartCommand,
   isCustomViewport,
   isRegion,
   isTerminalId,
@@ -167,6 +170,7 @@ import { DWELL_MS } from './input-pace'
 import { Inspector } from './inspector'
 import { recordInstall } from './install-state'
 import { crashFailure, loadFailure } from './load-failure'
+import { sameLoopbackOrigin } from './loopback'
 import { describeTurns } from './mcp-app-tools'
 import { startMcpServer } from './mcp-server'
 import { NODE } from './node-paths'
@@ -421,6 +425,7 @@ const idleDevServer = (): DevServerState => ({
   errorLine: '',
   slow: false,
   cameUp: false,
+  attached: false,
 })
 
 const closedDrawer = (): DrawerState => ({ open: false, tab: null, terminals: [] })
@@ -917,6 +922,10 @@ export class ProjectTab implements ChatPanelOwner {
   /** Settles once an in-flight static-site reload (and any queued follow-up) finishes. */
   private staticReload: Promise<void> | null = null
   private staticReloadQueued = false
+  /** One-shot URL from `gui --url <url-with-path>` to navigate once attached. */
+  private pendingAttachUrl: string | null = null
+  /** A `gui --url` re-attach arrived while setup or retryStartup was already in flight. */
+  private pendingCliReattach = false
   /** When Gui last restarted the app by itself, for MAX_AUTO_RESTARTS */
   private autoRestarts: number[] = []
 
@@ -1533,7 +1542,9 @@ export class ProjectTab implements ChatPanelOwner {
       this.layout()
       track('project_opened', { framework: startFramework(project, choosing) })
 
-      if (!project.devCommand && !project.staticSite && !choosing) this.watchForApp(project.root)
+      if (!hasDevServerConfig(project) && !project.staticSite && !choosing) {
+        this.watchForApp(project.root)
+      }
 
       void this.setUpAndStart()
       const recent = await withChats(await addRecent({ root, name: project.name }))
@@ -3014,6 +3025,8 @@ export class ProjectTab implements ChatPanelOwner {
     this.restartAfterTurn = false
     this.staticReload = null
     this.staticReloadQueued = false
+    this.pendingAttachUrl = null
+    this.pendingCliReattach = false
     this.autoRestarts = []
     this.cancelRehighlight()
     if (this.rehighlightTimer) clearTimeout(this.rehighlightTimer)
@@ -3286,19 +3299,32 @@ export class ProjectTab implements ChatPanelOwner {
     this.sendPhoneUrl(state)
     if (state.status !== 'running') this.dropAppLoad()
     const held = this.heldExit
-    if (held?.generation === this.resources.generation && state.status === 'exited') {
+    const hadHeldStarting =
+      held?.generation === this.resources.generation && held.state.status === 'starting'
+    if (
+      held?.generation === this.resources.generation &&
+      (state.status === 'exited' || (state.attached && state.status === 'starting'))
+    ) {
       held.state = state
       return
     }
     this.heldExit = null
-    const was = this.state.devServer.status
+    const was = hadHeldStarting ? 'starting' : this.state.devServer.status
     const wasRunning = was === 'running'
+    const wasCameUp = this.state.devServer.cameUp
+    if (!state.attached || state.status === 'exited' || state.status === 'idle') {
+      this.pendingAttachUrl = null
+    }
     // Ended before the app came up: its command exited, or couldn't be run at all.
     if (state.status === 'exited' && was === 'starting') {
       this.countStartFailure(state.exitCode === null ? 'other' : 'exited')
     }
-    // Its page on screen: the card that says it stopped comes with the picture of the page.
-    if (state.status === 'exited' && wasRunning && this.appPageShown()) {
+    // Its page on screen: the card that says it stopped/waiting comes with the picture of the page.
+    if (
+      (state.status === 'exited' || (state.attached && state.status === 'starting')) &&
+      wasRunning &&
+      this.appPageShown()
+    ) {
       this.heldExit = { state, generation: this.resources.generation }
       void this.stillPreview()
       return
@@ -3307,7 +3333,15 @@ export class ProjectTab implements ChatPanelOwner {
     this.endLostSelecting()
     if (state.status === 'running' && state.url && !wasRunning) {
       track('preview_opened')
-      if (!this.inExpoGo) void this.loadPreview(state.url)
+      const requested = state.attached ? this.pendingAttachUrl : null
+      this.pendingAttachUrl = null
+      const currentUrl = this.state.preview.url
+      const targetUrl =
+        requested ??
+        (state.attached && wasCameUp && currentUrl && sameLoopbackOrigin(currentUrl, state.url)
+          ? currentUrl
+          : state.url)
+      if (!this.inExpoGo) void this.loadPreview(targetUrl)
       // Its web page is a build of its own, which nobody sees yet; an earlier one is stale.
       else if (this.state.preview.url) {
         this.preview.webContents.loadURL('about:blank').catch(() => undefined)
@@ -3842,7 +3876,9 @@ export class ProjectTab implements ChatPanelOwner {
   private isAppPage(url: string) {
     if (this.state.remote || this.resources.board) return false
     const origin = originOf(url)
-    return origin !== null && this.appOrigins().includes(origin)
+    return (
+      origin !== null && this.appOrigins().some((allowed) => sameLoopbackOrigin(origin, allowed))
+    )
   }
 
   /** Ends a wait for the app's page: the page it showed on its way isn't, unless it is. */
@@ -4053,7 +4089,13 @@ export class ProjectTab implements ChatPanelOwner {
     })
     wc.setWindowOpenHandler(({ url }) => {
       const origin = this.devOrigin()
-      if (origin && originOf(url) === origin) void this.loadPreview(url)
+      if (
+        origin &&
+        (this.state.remote || this.resources.board
+          ? originOf(url) === origin
+          : sameLoopbackOrigin(url, origin))
+      )
+        void this.loadPreview(url)
       // In the browser only right after the user's click or key, as a pop-up rule would.
       else if (/^https?:/.test(url) && this.externalOpens.take())
         openExternal(url).catch(() => undefined)
@@ -5737,6 +5779,13 @@ export class ProjectTab implements ChatPanelOwner {
     this.settingUp = devServer
     this.missingCommand = false
     try {
+      if (isAttachedProject(project)) {
+        if (this.state.setup?.node) this.patchSetup({ node: null })
+        if (!(await this.confirmFolder(project, agreed))) return
+        if (devServer !== this.resources.devServer) return
+        await devServer.attach(project.custom.url, project.custom.logFile)
+        return
+      }
       const installs = project.devCommand ? await this.installsFor(project) : []
       if (devServer !== this.resources.devServer) return
       // Nothing can install or run without Node.js, nor can the agent build an app with it:
@@ -5788,6 +5837,10 @@ export class ProjectTab implements ChatPanelOwner {
       await devServer.start(project.devCommand, project.custom?.url ?? null, project.expo)
     } finally {
       if (this.settingUp === devServer) this.settingUp = null
+      if (this.pendingCliReattach && !this.disposed && devServer === this.resources.devServer) {
+        this.pendingCliReattach = false
+        void this.retryStartup()
+      }
     }
   }
 
@@ -6117,6 +6170,10 @@ export class ProjectTab implements ChatPanelOwner {
   retryStartup(): Promise<void> {
     this.retrying ??= this.restartFromTop().finally(() => {
       this.retrying = null
+      if (this.pendingCliReattach && !this.disposed && this.resources.devServer) {
+        this.pendingCliReattach = false
+        void this.retryStartup()
+      }
     })
     return this.retrying
   }
@@ -6161,7 +6218,11 @@ export class ProjectTab implements ChatPanelOwner {
     this.showSavedTarget()
     // The page's error was about the old server; the canvas follows the new one.
     if (this.state.preview.error) this.patchPreview({ error: null })
-    if (project.devCommand || project.staticSite || choosing) this.stopWatchingForApp()
+    if (isAttachedProject(project)) {
+      this.resources.startWatch?.close()
+      this.resources.startWatch = null
+    }
+    if (hasDevServerConfig(project) || project.staticSite || choosing) this.stopWatchingForApp()
     else if (!this.appWatcher) this.watchForApp(root)
     await this.setUpAndStart()
   }
@@ -6179,19 +6240,45 @@ export class ProjectTab implements ChatPanelOwner {
     }
   }
 
+  /** Re-attaches an already-open tab after `gui --url`, picking up any changed URL or log file. */
+  attachFromCli(url: string) {
+    this.pendingAttachUrl = url
+    if (
+      this.retrying ||
+      (this.resources.devServer && this.settingUp === this.resources.devServer)
+    ) {
+      this.pendingCliReattach = true
+      return
+    }
+    void this.retryStartup()
+  }
+
   /** How getting the app going went, for the agent: the headline, the state, the output. */
   private startOutcome() {
-    const { devServer, preview } = this.state
+    const { devServer, preview, project } = this.state
     const { device } = preview
+    const attached = devServer.attached || isAttachedProject(project)
     const headline =
       startupFailure(this.state) ??
-      (devServer.status === 'running' && 'message' in device
-        ? `The app is running at ${devServer.url}, but not on the phone. ${device.message}`
-        : devServer.status === 'running' && this.appShown
-          ? `The app is running at ${devServer.url}, and the preview shows it.`
-          : devServer.status === 'starting' || devServer.status === 'running'
-            ? 'Still starting. Check again in a moment with dev_server_logs.'
-            : "The app isn't running.")
+      (attached
+        ? devServer.status === 'running' && this.appShown
+          ? `Attached to the external server at ${devServer.url}, and the preview shows it. (Gui doesn’t start, stop, or restart the external server.)`
+          : devServer.status === 'running'
+            ? `Attached to the external server at ${devServer.url}; the preview is still loading. (Gui doesn’t start, stop, or restart it.)`
+            : devServer.status === 'starting'
+              ? `Waiting for the external server at ${devServer.url ?? (isAttachedProject(project) ? project.custom.url : 'the configured address')}. (Gui doesn’t start, stop, or restart it.)`
+              : devServer.status === 'exited'
+                ? devServer.errorLine
+                  ? `Couldn’t attach: ${devServer.errorLine}`
+                  : 'Couldn’t attach to the external server.'
+                : 'Detached from the external server.'
+        : devServer.status === 'running' && 'message' in device
+          ? `The app is running at ${devServer.url}, but not on the phone. ${device.message}`
+          : devServer.status === 'running' && this.appShown
+            ? `The app is running at ${devServer.url}, and the preview shows it.`
+            : devServer.status === 'starting' || devServer.status === 'running'
+              ? 'Still starting. Check again in a moment with dev_server_logs.'
+              : "The app isn't running.")
     const output = logTail(this.getLogs(), AGENT_LOG_LINES)
     return [headline, describeServer(this.state), `Latest output:\n${output || '(none)'}`].join(
       '\n\n',
@@ -6231,6 +6318,29 @@ export class ProjectTab implements ChatPanelOwner {
       return this.restartForAgent()
     }
     const start = await validateStartCommand(project.root, input)
+    if (start.mode === 'attach') {
+      if (this.disposed) return 'The project was closed.'
+      const logLine = start.logFile
+        ? `\n\nLog file (Gui will read the tail of this file for logs):\n\n${promptText(start.logFile, 1000)}`
+        : ''
+      // Attach mode does not execute code from the project, so ask for confirmation without
+      // persisting local code-execution trust via askToTrust().
+      const { response } = await dialog.showMessageBox(this.host.win, {
+        type: 'question',
+        message: `Attach ${promptName(project.name)} to an external dev server?`,
+        detail: `Your agent wants Gui to preview this project at ${promptText(start.url, 500)}.${logLine}\n\nGui won’t start, stop, or restart the external server. You can reset this in Settings.`,
+        buttons: ['Attach', 'Cancel'],
+        // The agent asked, not the user: Return mustn't be what agrees.
+        defaultId: 1,
+        cancelId: 1,
+      })
+      if (this.disposed) return 'The project was closed.'
+      if (response !== 0)
+        return 'The user declined. Gui kept the existing dev server configuration.'
+      if (this.state.project?.root !== project.root) throw new Error('The project was closed')
+      await saveStartCommand(project.root, start)
+      return this.restartForAgent()
+    }
     const where = start.dir ? ` in the ${promptName(start.dir)} folder` : ''
     const address = start.url ? `, at ${promptName(start.url)}` : ''
     const agreed = await this.askToTrust(
@@ -6261,8 +6371,9 @@ export class ProjectTab implements ChatPanelOwner {
     if (!root) return
     const start = input ? await validateStartCommand(root, input) : null
     await saveStartCommand(root, start)
-    // They wrote it: it runs without asking. Install scripts they haven't seen still ask.
-    if (start) await this.trustCommand(root)
+    // They wrote it: a spawn command runs without asking. Install scripts they haven't seen
+    // still ask. Attaching does not run project code, so it never grants execution trust.
+    if (start && !isAttachStartCommand(start)) await this.trustCommand(root)
     // Not waited on: installing can take minutes, and the canvas follows it.
     if (this.state.project?.root === root) void this.retryStartup()
   }
@@ -7456,18 +7567,27 @@ export class ProjectTab implements ChatPanelOwner {
       popupMenu(template, { window: this.host.win, ...pos })
       return
     }
-    const { status, url } = this.state.devServer
+    const { status, url, attached } = this.state.devServer
+    const isAttached = attached || isAttachedProject(this.state.project)
     const running = status === 'running' || status === 'starting'
     const showingLogs = this.state.drawer.open && this.state.drawer.tab === 'server'
     const template: MenuItemConstructorOptions[] = [
-      running
-        ? { label: 'Restart Dev Server', click: () => this.restartDevServer() }
-        : {
-            label: 'Start Dev Server',
-            enabled: !!(this.state.project?.devCommand || this.state.project?.staticSite),
-            click: () => this.startDevServer(),
-          },
-      { label: 'Stop Dev Server', enabled: running, click: () => this.stopDevServer() },
+      isAttached
+        ? running
+          ? { label: 'Reconnect to Dev Server', click: () => this.restartDevServer() }
+          : { label: 'Attach to Dev Server', click: () => this.startDevServer() }
+        : running
+          ? { label: 'Restart Dev Server', click: () => this.restartDevServer() }
+          : {
+              label: 'Start Dev Server',
+              enabled: hasDevServerConfig(this.state.project) || !!this.state.project?.staticSite,
+              click: () => this.startDevServer(),
+            },
+      {
+        label: isAttached ? 'Detach Dev Server' : 'Stop Dev Server',
+        enabled: running,
+        click: () => this.stopDevServer(),
+      },
       { type: 'separator' },
       {
         label: showingLogs ? 'Hide Logs' : 'Show Logs',
