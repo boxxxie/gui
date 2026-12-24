@@ -174,6 +174,12 @@ export interface PageDeps {
    * elsewhere, even on this machine (another project's server, a database UI), isn't theirs.
    */
   origins?: () => string[]
+  /**
+   * `app` only: the user attached this server by address, so `localhost`, 127.0.0.1 and [::1] on
+   * its port are one app. Not for a server Gui started: another project's can hold the same
+   * port on the other address family (DevServer's `pinnedUrl`).
+   */
+  loopbackAliases?: () => boolean
   /** `app` only: approved remote origin when previewing a remote dev server; null/absent for local. */
   remoteOrigin?: () => string | null
   /** `app` only: what to tell the agent when the preview shows none of `origins` */
@@ -696,7 +702,8 @@ export class PageTools {
     if (!isAllowedAppUrl(url, remoteOrigin)) return elsewhere
     const origins = this.page.origins?.()
     if (!origins) return null
-    if (remoteOrigin) return origins.includes(new URL(url).origin) ? null : elsewhere
+    if (remoteOrigin || !this.page.loopbackAliases?.())
+      return origins.includes(new URL(url).origin) ? null : elsewhere
     return origins.some((origin) => sameLoopbackOrigin(url, origin)) ? null : elsewhere
   }
 
@@ -1158,7 +1165,7 @@ export class PreviewTools extends PageTools {
     const phone = this.phone()
     const remote = Boolean(this.deps.remoteOrigin?.())
     const target = navigationTarget(input, this.deps.devOrigin(), {
-      matchLoopbackAliases: !remote && !this.deps.openFrame,
+      matchLoopbackAliases: !remote && Boolean(this.deps.loopbackAliases?.()),
       currentUrl: this.deps.currentUrl(),
     })
     if (target.kind === 'website')
@@ -1222,7 +1229,7 @@ export class PreviewTools extends PageTools {
     if (!/^https?:\/\//i.test(input.trim()))
       throw new Error("Pass a website's full address, starting with https://.")
     const target = navigationTarget(input, this.deps.devOrigin(), {
-      matchLoopbackAliases: !this.deps.remoteOrigin?.() && !this.deps.openFrame,
+      matchLoopbackAliases: !this.deps.remoteOrigin?.() && Boolean(this.deps.loopbackAliases?.()),
       currentUrl: this.deps.currentUrl(),
     })
     if (target.kind === 'app')

@@ -577,7 +577,11 @@ describe('Outside MCP security guard (#9 #8): *.ts.net requires verified tailnet
 })
 
 describe('loopback origin equivalence', () => {
-  const makeTools = (options: { pageUrl: string; remoteOrigin?: string | null }) => {
+  const makeTools = (options: {
+    pageUrl: string
+    remoteOrigin?: string | null
+    attached?: boolean
+  }) => {
     const navigated: string[] = []
     const wc = {
       isDestroyed: () => false,
@@ -590,6 +594,7 @@ describe('loopback origin equivalence', () => {
       inspector: {} as never,
       live: () => true,
       origins: () => ['http://127.0.0.1:4006'],
+      loopbackAliases: () => options.attached ?? false,
       remoteOrigin: () => options.remoteOrigin ?? null,
       devOrigin: () => 'http://127.0.0.1:4006',
       currentUrl: () => options.pageUrl,
@@ -610,6 +615,7 @@ describe('loopback origin equivalence', () => {
   test('local attached previews allow localhost when configured on 127.0.0.1 and preserve alias on relative navigate', async () => {
     const { tools, navigated } = makeTools({
       pageUrl: 'http://localhost:4006/marketplace/funds',
+      attached: true,
     })
     // Passes assertLoaded() (same check preview_screenshot runs).
     expect(await tools.point(undefined, undefined)).toBe('Shown.')
@@ -626,6 +632,15 @@ describe('loopback origin equivalence', () => {
     await expect(tools.navigate('http://localhost:3000/')).rejects.toThrow(
       "That isn't the user's app",
     )
+  })
+
+  test('beside a server Gui started, the same port on another loopback address is another app', async () => {
+    const elsewhere = makeTools({ pageUrl: 'http://[::1]:4006/' })
+    await expect(elsewhere.tools.screenshot({})).rejects.toThrow('not showing')
+    const { tools, navigated } = makeTools({ pageUrl: 'http://127.0.0.1:4006/' })
+    await expect(tools.navigate('http://[::1]:4006/')).rejects.toThrow("That isn't the user's app")
+    expect(await tools.navigate('/settings')).toBe('http://127.0.0.1:4006/')
+    expect(navigated).toEqual(['http://127.0.0.1:4006/settings'])
   })
 
   test('remote previews keep exact origin matching for loopback origins', async () => {

@@ -2297,6 +2297,7 @@ export class ProjectTab implements ChatPanelOwner {
       problems: this.problems,
       live: current,
       origins: () => this.appOrigins(),
+      loopbackAliases: () => this.loopbackAliases(),
       remoteOrigin: () => remoteOrigin,
       elsewhere: board
         ? 'No frame is open in the preview. Open a frame with canvas_open_frame first.'
@@ -3876,9 +3877,9 @@ export class ProjectTab implements ChatPanelOwner {
   private isAppPage(url: string) {
     if (this.state.remote || this.resources.board) return false
     const origin = originOf(url)
-    return (
-      origin !== null && this.appOrigins().some((allowed) => sameLoopbackOrigin(origin, allowed))
-    )
+    if (origin === null) return false
+    const same = this.loopbackAliases() ? sameLoopbackOrigin : Object.is
+    return this.appOrigins().some((allowed) => same(origin, allowed))
   }
 
   /** Ends a wait for the app's page: the page it showed on its way isn't, unless it is. */
@@ -4091,9 +4092,7 @@ export class ProjectTab implements ChatPanelOwner {
       const origin = this.devOrigin()
       if (
         origin &&
-        (this.state.remote || this.resources.board
-          ? originOf(url) === origin
-          : sameLoopbackOrigin(url, origin))
+        (this.loopbackAliases() ? sameLoopbackOrigin(url, origin) : originOf(url) === origin)
       )
         void this.loadPreview(url)
       // In the browser only right after the user's click or key, as a pop-up rule would.
@@ -5635,6 +5634,14 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.state.remote) return this.state.remote.origin
     if (this.resources.board) return this.resources.board.origin
     return this.state.devServer.url ? originOf(this.state.devServer.url) : null
+  }
+
+  /**
+   * `localhost`, 127.0.0.1 and [::1] on the app's port are the app: only for a server the user
+   * attached. Beside one Gui started, another project's may hold the port on the other family.
+   */
+  private loopbackAliases() {
+    return !this.state.remote && !this.resources.board && isAttachedProject(this.state.project)
   }
 
   /**
