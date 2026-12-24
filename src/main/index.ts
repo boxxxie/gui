@@ -173,7 +173,7 @@ import {
 import { finishEndingSync } from './process-groups'
 import { findWorkspaceRoot } from './project'
 import { isInside } from './project-canvases'
-import { loadRecent } from './recent'
+import { loadRecent, recentOpenTarget } from './recent'
 import { type Recordings, registerRecordingProtocol } from './recordings'
 import { parseRemotePreviewUrl } from './remote-url'
 import { isAppContents } from './renderer'
@@ -235,10 +235,19 @@ import {
   keepInBackground,
   lastFocusedWindow,
   ProjectWindow,
+  setWorktreeSwitchHandler,
   shareBoards,
   showWindowInactive,
   windowEvents,
 } from './window'
+import {
+  createWorktree,
+  defaultWorktreePath,
+  pruneWorktrees,
+  removeWorktree,
+  worktreeDirtyStatuses,
+} from './worktree-ops'
+import { projectKey, samePathKey } from './worktrees'
 
 // Windows: keep cmd.exe and libuv from searching the current directory before PATH.
 if (IS_WINDOWS) process.env.NoDefaultCurrentDirectoryInExePath = '1'
@@ -366,12 +375,13 @@ async function openProjectIn(target: ProjectWindow | undefined, root: string, in
 async function openProjectInTab(root: string, place: () => ProjectTab, options?: OpeningOptions) {
   const member = await findWorkspaceRoot(root)
   const real = member?.root ?? (await canonical(root))
+  const key = await projectKey(real)
   if (isOpening(real)) return
   const tab = place()
   opening.set(real, tab)
   try {
-    // The tab reads the app to run from prefs as it opens.
-    if (member) setPrefs({ apps: { ...getPrefs().apps, [real]: member.appDir } })
+    // The tab reads the app to run from prefs as it opens, keyed by shared projectKey.
+    if (member) setPrefs({ apps: { ...getPrefs().apps, [key]: member.appDir } })
     await tab.openProject(real, options)
   } finally {
     if (opening.get(real) === tab) opening.delete(real)
@@ -438,8 +448,14 @@ const outsideOpener: OutsideOpener = {
       canvasAt,
       projectRoot: async (folder) =>
         (await findWorkspaceRoot(folder))?.root ?? (await canonical(folder)),
-      known: async (root) =>
-        (await loadRecent()).some((project) => project.root === root) || (await isTrusted(root)),
+      known: async (root) => {
+        const key = await projectKey(root)
+        const recent = await loadRecent()
+        return (
+          recent.some((project) => project.root === root || project.root === key) ||
+          (await isTrusted(root))
+        )
+      },
       opening: isOpening,
       open: (tab, kind, path) =>
         kind === 'canvas'
@@ -825,6 +841,70 @@ const isDirectorySync = (path: string) => {
 /** `gui --url`: the address of a dev server the user runs, for the folder named with it. */
 const connectArgs = (argv: readonly string[], cwd: string) =>
   parseLaunchArgs(argv, cwd, isDirectorySync)
+
+/** Switches `tab` to `targetPath` (or opens in a new tab), sharing the module-level `opening` lock. */
+async function switchWorktreeInWindow(
+  win: ProjectWindow,
+  tab: ProjectTab,
+  targetPath: string,
+  newTab: boolean,
+) {
+  if (!(await isDirectory(targetPath))) {
+    dialog.showErrorBox(
+      'Worktree not found',
+      `${targetPath} is no longer on disk. Prune stale worktrees to clean up the list.`,
+    )
+    return
+  }
+  const real = await canonical(targetPath)
+  if (win.win.isDestroyed()) return
+  const existingTab = allTabs().find((each) => each.projectRoot === real)
+  const existingWin = existingTab && allWindows().find((w) => w.tabs.includes(existingTab))
+  if (existingTab && existingWin) {
+    existingWin.showTab(existingTab)
+    if (existingWin.win.isMinimized()) existingWin.win.restore()
+    focusWindow(existingWin.win, { steal: true })
+    return
+  }
+  const reportSwitchError = (error: unknown) => {
+    dialog.showErrorBox(
+      'Couldn’t open worktree',
+      error instanceof Error ? error.message : String(error),
+    )
+  }
+  if (!newTab && win.tabs.includes(tab) && tab.turnRunning) {
+    const { response } = await dialog.showMessageBox(win.win, {
+      type: 'question',
+      title: 'Switch Worktree',
+      message: 'An agent is working in this tab',
+      detail:
+        'Switching in place will stop the current turn. You can open the worktree in a new tab instead.',
+      buttons: ['Open in New Tab', 'Stop and Switch', 'Cancel'],
+      defaultId: 2,
+      cancelId: 2,
+    })
+    if (win.win.isDestroyed() || response === 2) return
+    const openedLater = allTabs().find((each) => each.projectRoot === real)
+    const openedLaterWin = openedLater && allWindows().find((w) => w.tabs.includes(openedLater))
+    if (openedLater && openedLaterWin) {
+      openedLaterWin.showTab(openedLater)
+      if (openedLaterWin.win.isMinimized()) openedLaterWin.win.restore()
+      focusWindow(openedLaterWin.win, { steal: true })
+      return
+    }
+    if (response === 0) {
+      await openProjectInTab(real, () => win.newTab()).catch(reportSwitchError)
+      return
+    }
+    if (!win.tabs.includes(tab)) return
+  }
+  if (win.win.isDestroyed() || (!newTab && !win.tabs.includes(tab))) return
+  await openProjectInTab(real, () => (newTab ? win.newTab() : tab)).catch(reportSwitchError)
+}
+
+setWorktreeSwitchHandler((win, tab, targetPath, newTab) => {
+  void switchWorktreeInWindow(win, tab, targetPath, newTab)
+})
 
 async function connectFromArgs(
   target: ProjectWindow | undefined,
@@ -1260,8 +1340,9 @@ function registerIpc() {
     if (win?.win.webContents !== event.sender) return
     if (!isString(root)) return
     // Only paths the user opened before; anything else goes through the folder picker.
-    if (!(await loadRecent()).some((project) => project.root === root)) return
-    openSafely(win, root)
+    const entry = (await loadRecent()).find((project) => project.root === root)
+    if (!entry) return
+    openSafely(win, await recentOpenTarget(entry))
   })
   handleLegacy(
     Invoke.send,
@@ -1418,6 +1499,91 @@ function registerIpc() {
   on(Send.devServerStop, (tab) => tab.stopDevServer())
   onWindow(Send.devServerRestart, (win) => win.activeTab.restartDevServer())
   on(Send.showDevServerMenu, (tab, at) => tab.showDevServerMenu(isPoint(at) ? at : undefined))
+  const requireChromeWindow = (event: IpcMainInvokeEvent) => {
+    const win = windowFor(event)
+    if (!win || win.win.webContents !== event.sender) {
+      throw new IpcRequestError('forbidden', 'This action is available only from Gui’s own UI.')
+    }
+    return win
+  }
+  handleLegacy(Invoke.worktreeDefaultPath, async (event, branch: unknown) => {
+    const root = requireChromeWindow(event).activeTab.projectRoot
+    if (!root || !isString(branch)) throw new Error('No project is open.')
+    return defaultWorktreePath(root, branch)
+  })
+  handleLegacy(Invoke.createWorktree, async (event, raw: unknown) => {
+    const win = requireChromeWindow(event)
+    const tab = win.activeTab
+    const root = tab.projectRoot
+    const key = tab.projectKey
+    if (!root || !raw || typeof raw !== 'object') throw new Error('No project is open.')
+    const input = raw as {
+      branch?: unknown
+      existingBranch?: unknown
+      baseRef?: unknown
+      path?: unknown
+      openInNewTab?: unknown
+    }
+    if (!isString(input.branch)) throw new Error('Enter a branch name.')
+    const created = await createWorktree(root, {
+      branch: input.branch,
+      existingBranch: Boolean(input.existingBranch),
+      baseRef: isString(input.baseRef) ? input.baseRef : null,
+      path: isString(input.path) ? input.path : null,
+    })
+    for (const each of allTabs()) {
+      if (key && each.projectKey === key) await each.refreshWorktrees()
+    }
+    if (!win.win.isDestroyed() && win.tabs.includes(tab) && tab.projectRoot === root) {
+      win.setWorktreeSheetOpen(false)
+      void switchWorktreeInWindow(win, tab, created, Boolean(input.openInNewTab))
+    }
+    return created
+  })
+  handleLegacy(Invoke.removeWorktree, async (event, targetPath: unknown) => {
+    const tab = requireChromeWindow(event).activeTab
+    const root = tab.projectRoot
+    const key = tab.projectKey
+    if (!root || !isString(targetPath)) throw new Error('No project is open.')
+    const target = await canonical(targetPath)
+    if (allTabs().some((each) => each.projectRoot && samePathKey(each.projectRoot, target))) {
+      throw new Error('Close the tab using this worktree before removing it.')
+    }
+    await removeWorktree(root, targetPath)
+    for (const each of allTabs()) {
+      if (key && each.projectKey === key) await each.refreshWorktrees()
+    }
+  })
+  handleLegacy(Invoke.pruneWorktrees, async (event) => {
+    const tab = requireChromeWindow(event).activeTab
+    const root = tab.projectRoot
+    const key = tab.projectKey
+    if (!root) throw new Error('No project is open.')
+    await pruneWorktrees(root)
+    for (const each of allTabs()) {
+      if (key && each.projectKey === key) await each.refreshWorktrees()
+    }
+  })
+  handleLegacy(Invoke.worktreeDirty, async (event) => {
+    const tab = requireChromeWindow(event).activeTab
+    const root = tab.projectRoot
+    const paths = (tab.getState().worktrees?.worktrees ?? [])
+      .filter((w) => !w.missing)
+      .map((w) => w.path)
+    if (!root || paths.length === 0) return {}
+    return worktreeDirtyStatuses(root, paths)
+  })
+  onWindow(Send.setWorktreeSheetOpen, (win, open) => {
+    if (typeof open === 'boolean') win.setWorktreeSheetOpen(open)
+  })
+  onWindow(Send.switchWorktree, (win, targetPath, newTab) => {
+    if (!isString(targetPath)) return
+    const tab = win.activeTab
+    const known = tab.getState().worktrees?.worktrees.find((w) => samePathKey(w.path, targetPath))
+    if (!known) return
+    win.setWorktreeSheetOpen(false)
+    void switchWorktreeInWindow(win, tab, known.path, Boolean(newTab))
+  })
   ipcMain.on(Send.showTooltip, (event, req: unknown) => {
     if (isTooltipRequest(req)) tabFor(event)?.showTooltip(event.sender, req)
   })
@@ -1439,7 +1605,17 @@ function registerIpc() {
           newCanvas: () => void newBoard(win),
           existingCanvas: () => void openExistingCanvas(win),
           clone: () => win.showStartForm('cloneRepo'),
-          recent: (root) => openSafely(win, root),
+          recent: (root) => {
+            void loadRecent()
+              .then(async (list) => {
+                const entry = list.find((each) => each.root === root)
+                const target = entry ? await recentOpenTarget(entry) : root
+                if (!win.win.isDestroyed()) openSafely(win, target)
+              })
+              .catch(() => {
+                if (!win.win.isDestroyed()) openSafely(win, root)
+              })
+          },
           canvas: (root) => void openCanvasAt(win, root),
         },
         isPoint(at) ? at : undefined,
@@ -2500,6 +2676,12 @@ function buildMenu() {
         ...item('newBoard', { click: () => void newBoard(focusedWindow()) }),
         ...item('cloneRepo', {
           click: () => startForm('cloneRepo'),
+        }),
+        ...item('switchWorktree', {
+          click: () =>
+            withTabs((win) => {
+              if (win.getState().worktrees) win.setWorktreeSheetOpen(true)
+            }),
         }),
         { role: 'recentDocuments', submenu: [{ role: 'clearRecentDocuments' }] },
         { type: 'separator' },

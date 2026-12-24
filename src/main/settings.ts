@@ -31,6 +31,7 @@ import {
 import {
   clearRecent as clearRecentFile,
   loadRecent,
+  recentOpenTarget,
   removeRecent as removeRecentFile,
   withChats,
 } from './recent'
@@ -274,7 +275,9 @@ export async function deleteCustom(name: string) {
 /** Its app stops, and its card asks again before anything of it runs (the agent too). */
 export async function untrustProject(root: string) {
   await untrust(root)
-  for (const tab of allTabs()) if (tab.projectRoot === root) void tab.retryStartup()
+  for (const tab of allTabs()) {
+    if (tab.projectRoot === root || tab.projectKey === root) void tab.retryStartup()
+  }
   await refreshSettings()
 }
 
@@ -294,7 +297,9 @@ export async function untrustRemoteOrigin(origin: string) {
 export async function resetStartCommand(root: string) {
   await saveStartCommand(root, null)
   for (const tab of allTabs()) {
-    if (tab.projectRoot === root && tab.getState().project?.custom) void tab.retryStartup()
+    const matches =
+      tab.projectRoot === root || (tab.projectKey === root && tab.startCommandScope === 'main')
+    if (matches && tab.getState().project?.custom) void tab.retryStartup()
   }
   await refreshSettings()
 }
@@ -316,11 +321,14 @@ export async function removeRecent(root: string) {
  * whose chat is live, or else from its file.
  */
 export async function archiveRecentChat(root: string) {
-  const file = await historyFile(root)
+  const recentList = await loadRecent()
+  const entry = recentList.find((each) => each.root === root)
+  const target = entry ? await recentOpenTarget(entry) : root
+  const file = await historyFile(target)
   const tab = allTabs().find((each) => each.chatFile === file)
   if (tab) {
     if (!(await tab.archiveChat())) throw new Error('This chat couldn’t be archived.')
-  } else if (!(await archiveStoredChat(root))) {
+  } else if (!(await archiveStoredChat(target))) {
     throw new Error('This chat is open in another tab.')
   }
   const recent = await withChats(await loadRecent())

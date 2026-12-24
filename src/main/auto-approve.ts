@@ -6,42 +6,63 @@ import { mainWorktreeRoot } from './worktree'
 
 /**
  * Auto mode (`ChatMeta.autoApprove`): on for every project unless the user turned it off
- * there, which prefs remember by project root. A linked git worktree with no choice of its
- * own inherits its main checkout's setting, while toggling inside a worktree changes only
- * that worktree (recorded in `askRoots` or `autoRoots`) and never loosens or alters main.
+ * there, which prefs remember by shared projectKey (or project root). Accepts an optional
+ * legacy `rawRoot` so a worktree previously set to Ask never silently flips to Auto during
+ * migration. A linked git worktree with no choice of its own inherits its main checkout's
+ * setting, while toggling inside a worktree changes only that key/root and never alters main.
  */
-export function setAutoApprove(root: string, on: boolean) {
+export function setAutoApprove(
+  key: string,
+  on: boolean,
+  rawRoot?: string,
+  siblingRoots?: readonly string[],
+) {
   const { askRoots, autoRoots } = getPrefs()
+  const aliases = new Set<string>()
+  if (rawRoot !== undefined && rawRoot !== key) aliases.add(rawRoot)
+  for (const sibling of siblingRoots ?? []) {
+    if (sibling !== key) aliases.add(sibling)
+  }
   if (on) {
-    const nextAsk = askRoots.includes(root) ? askRoots.filter((saved) => saved !== root) : askRoots
-    const isWorktree = mainWorktreeRoot(root) !== null
+    const nextAsk = askRoots.filter((saved) => saved !== key && !aliases.has(saved))
+    const isWorktree = mainWorktreeRoot(rawRoot ?? key) !== null
     const nextAuto = isWorktree
-      ? autoRoots.includes(root)
+      ? autoRoots.includes(key)
         ? autoRoots
-        : [...autoRoots, root]
-      : autoRoots.includes(root)
-        ? autoRoots.filter((saved) => saved !== root)
-        : autoRoots
-    if (nextAsk !== askRoots || nextAuto !== autoRoots) {
+        : [...autoRoots, key]
+      : autoRoots.filter((saved) => saved !== key && !aliases.has(saved))
+    if (nextAsk.length !== askRoots.length || nextAuto !== autoRoots) {
       setPrefs({ askRoots: nextAsk, autoRoots: nextAuto })
     }
     return
   }
-  const nextAuto = autoRoots.includes(root)
-    ? autoRoots.filter((saved) => saved !== root)
-    : autoRoots
-  const nextAsk = askRoots.includes(root) ? askRoots : [...askRoots, root]
-  if (nextAsk !== askRoots || nextAuto !== autoRoots) {
+  const nextAuto = autoRoots.filter((saved) => saved !== key && !aliases.has(saved))
+  const hasKey = askRoots.includes(key)
+  const hasLegacy = askRoots.some((saved) => aliases.has(saved))
+  const nextAsk = hasKey && !hasLegacy ? askRoots : askRoots.filter((saved) => !aliases.has(saved))
+  if (!nextAsk.includes(key)) nextAsk.push(key)
+  if (nextAsk !== askRoots || nextAuto.length !== autoRoots.length) {
     setPrefs({ askRoots: nextAsk, autoRoots: nextAuto })
   }
 }
 
-export function isAutoApprove(root: string) {
+export function isAutoApprove(key: string, rawRoot?: string, siblingRoots?: readonly string[]) {
   const { askRoots, autoRoots } = getPrefs()
-  if (askRoots.includes(root)) return false
-  if (autoRoots.includes(root)) return true
-  const main = mainWorktreeRoot(root)
+  if (askRoots.includes(key)) return false
+  if (rawRoot !== undefined && askRoots.includes(rawRoot)) return false
+  if (siblingRoots?.some((sibling) => askRoots.includes(sibling))) return false
+  if (autoRoots.includes(key)) return true
+  if (rawRoot !== undefined && autoRoots.includes(rawRoot)) return true
+  const main = mainWorktreeRoot(rawRoot ?? key)
   return !main || !askRoots.includes(main)
+}
+
+/** Lazily migrates any legacy worktree-specific `askRoots` entries onto `key`. */
+export function migrateAskRoots(key: string, siblingRoots: readonly string[]) {
+  const roots = getPrefs().askRoots
+  if (roots.some((saved) => saved !== key && siblingRoots.includes(saved))) {
+    setAutoApprove(key, false, undefined, siblingRoots)
+  }
 }
 
 const JSON_FILE = 'json[c5]?'

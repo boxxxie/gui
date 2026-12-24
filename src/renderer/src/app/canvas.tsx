@@ -207,6 +207,7 @@ const sheetOver = (state: WindowState) =>
   state.shortcutsOpen ||
   state.viewportSheetOpen ||
   state.speechSheet !== null ||
+  state.worktreeSheetOpen ||
   state.comparison !== null
 
 function intersectRect(a: Rect, b: Rect): Rect {

@@ -109,6 +109,16 @@ export function shareBoards(boards: RecentBoard[]) {
  * project with its own preview, chat, dev server and agent (tab.ts). The active tab's views
  * are in the window and the chrome shows its state; the other tabs keep running unseen.
  */
+let worktreeSwitchHandler:
+  | ((win: ProjectWindow, tab: ProjectTab, targetPath: string, newTab: boolean) => void)
+  | null = null
+
+export function setWorktreeSwitchHandler(
+  handler: (win: ProjectWindow, tab: ProjectTab, targetPath: string, newTab: boolean) => void,
+) {
+  worktreeSwitchHandler = handler
+}
+
 export class ProjectWindow implements TabHost {
   readonly win: BrowserWindow
   /** The chrome's canvas, reported by the renderer; the active tab lays out over it. */
@@ -125,7 +135,7 @@ export class ProjectWindow implements TabHost {
    * The chrome's sheet open over the window: Keyboard Shortcuts (WindowState.shortcutsOpen),
    * Custom Size… (WindowState.viewportSheetOpen) or the speech model's (WindowState.speechSheet).
    */
-  private sheet: 'shortcuts' | 'viewport' | 'speech' | null = null
+  private sheet: 'shortcuts' | 'viewport' | 'speech' | 'worktrees' | null = null
   /** A change's before and after are open over the window (WindowState.comparison). */
   private comparison: ComparisonView | null = null
   private comparisons = 0
@@ -195,6 +205,7 @@ export class ProjectWindow implements TabHost {
       lastFocused = this
       // A branch switched in Terminal meanwhile shows in the toolbar.
       void this.active.refreshBranch()
+      void this.active.refreshWorktrees()
     })
     // Minimized or hidden (⌘H), nobody sees the chat in it: its page rests until it's back.
     // (On macOS show and hide follow what's really on screen; focus, in case one is missed.)
@@ -280,6 +291,7 @@ export class ProjectWindow implements TabHost {
       viewportPresets: getPrefs().viewportPresets,
       viewportSheetOpen: this.sheet === 'viewport' && !this.picturing,
       speechSheet: this.sheet === 'speech' && !this.picturing ? speechModel.state : null,
+      worktreeSheetOpen: this.sheet === 'worktrees' && !this.picturing,
     }
   }
 
@@ -350,6 +362,20 @@ export class ProjectWindow implements TabHost {
   /** The speech model's download got further, or ended. */
   speechModelChanged() {
     if (this.sheet === 'speech') this.sendState()
+  }
+
+  /** WorktreeSheet: quick-switcher and manager modal over the preview, backed by SheetStills. */
+  setWorktreeSheetOpen(open: boolean) {
+    if (open) {
+      if (!this.active.getState().worktrees) return
+      void this.active.refreshWorktrees()
+    }
+    this.setSheet('worktrees', open)
+  }
+
+  /** Routes a worktree switch through the shared `opening` lock registered by main/index.ts. */
+  switchWorktree(targetPath: string, newTab = false) {
+    worktreeSwitchHandler?.(this, this.active, targetPath, newTab)
   }
 
   /** Opens `sheet` in place of any other, or closes it when it's the one open. */
@@ -565,6 +591,7 @@ export class ProjectWindow implements TabHost {
       // The before and after are the leaving tab's chat's, and under a sheet that stays,
       // the pictures are of its views.
       this.closeComparison(false)
+      if (this.sheet === 'worktrees') this.setSheet('worktrees', false)
       this.stills.drop(true)
       const previous = this.active
       this.active = tab
@@ -710,6 +737,8 @@ export class ProjectWindow implements TabHost {
     return this.list.map((tab) => ({
       id: tab.id,
       title: tab.title,
+      subtitle: tab.subtitle,
+      isLinkedWorktree: tab.isLinkedWorktree,
       kind: tab.kind,
       status: tab.status,
     }))

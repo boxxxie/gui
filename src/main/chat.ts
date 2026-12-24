@@ -153,6 +153,8 @@ interface ChatEvents {
 }
 
 export interface ChatOptions {
+  /** Shared project identity key for preferences like Auto mode; defaults to working-tree `root`. */
+  prefsKey?: string
   agentId: AgentId
   docked: boolean
   saved: SavedChat | null
@@ -437,6 +439,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
   /** Queued messages on their way into the reply: they can't be edited or removed meanwhile. */
   private steering = new Set<string>()
   private readonly history: HistoryWriter
+  private readonly prefsKey: string
 
   constructor(
     private readonly root: string,
@@ -444,6 +447,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
     private readonly options: ChatOptions,
   ) {
     super()
+    const prefsKey = options.prefsKey ?? root
+    this.prefsKey = prefsKey
     const saved = options.saved
     const agentId = saved?.agentId ?? options.agentId
     this.knownCommands = new Map(Object.entries(saved?.commands ?? {}))
@@ -479,7 +484,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       queuePauseReason: null,
       canSteer: false,
       whileWorking: getPrefs().whileWorking,
-      autoApprove: isAutoApprove(root),
+      autoApprove: isAutoApprove(prefsKey, root),
       autoNoteSeen: getPrefs().autoNoteSeen,
       toolNotice: null,
     }
@@ -2685,7 +2690,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const { autoNoteSeen, whileWorking } = getPrefs()
     if (autoNoteSeen !== this.meta.autoNoteSeen) this.patchMeta({ autoNoteSeen })
     if (whileWorking !== this.meta.whileWorking) this.patchMeta({ whileWorking })
-    const autoApprove = isAutoApprove(this.root)
+    const autoApprove = isAutoApprove(this.prefsKey, this.root)
     if (autoApprove === this.meta.autoApprove) return
     this.patchMeta({ autoApprove })
     if (autoApprove) this.answerWaitingAsAuto()

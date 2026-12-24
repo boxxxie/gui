@@ -1,15 +1,20 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { branchStatus } from '../src/main/branch'
+import { detectProject } from '../src/main/project'
 import {
   checkoutOf,
   hasOtherWorktree,
+  inspectWorktrees,
   listWorktrees,
+  normalizePathKey,
   parseWorktrees,
   placeIn,
+  projectKey,
+  samePathKey,
   worktreeFolder,
   worktreeName,
 } from '../src/main/worktrees'
@@ -120,7 +125,7 @@ describe('a real repository', () => {
     ])
     expect(await hasOtherWorktree(main)).toBe(true)
     expect(await hasOtherWorktree(web)).toBe(true)
-    expect(await branchStatus(web)).toEqual({ branch: 'feat/inside' })
+    expect(await branchStatus(web)).toMatchObject({ branch: 'feat/inside' })
   })
 
   test('a worktree whose folder is gone is no other worktree', async () => {
@@ -170,4 +175,248 @@ test.skipIf(process.platform === 'win32')('shortens the home folder, and only it
   expect(worktreeFolder('/Users/a/code/app', '/Users/a')).toBe('~/code/app')
   expect(worktreeFolder('/Users/ab/code', '/Users/a')).toBe('/Users/ab/code')
   expect(worktreeFolder('/Users/a', '/Users/a')).toBe('/Users/a')
+})
+
+describe('first-class worktree discovery', () => {
+  let root: string
+
+  function git(args: string[], cwd: string) {
+    execFileSync('git', args, {
+      cwd,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+      },
+      stdio: 'ignore',
+    })
+  }
+
+  function initRepo(dir: string) {
+    mkdirSync(dir, { recursive: true })
+    git(['init', '-b', 'main'], dir)
+    writeFileSync(join(dir, 'README.md'), '# demo\n')
+    git(['add', 'README.md'], dir)
+    git(['commit', '-m', 'init'], dir)
+    return realpathSync(dir)
+  }
+
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'gui-worktrees-')))
+  })
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  describe('path normalization', () => {
+    test('normalizes forward slashes and Windows drive letter casing', () => {
+      expect(normalizePathKey('C:\\Users\\Dev\\Repo\\')).toBe('c:/Users/Dev/Repo')
+      expect(samePathKey('C:/Users/Dev/Repo', 'c:\\Users\\Dev\\Repo')).toBe(true)
+      expect(samePathKey('/a/b', '/a/c')).toBe(false)
+    })
+  })
+
+  describe('pure-filesystem worktree discovery', () => {
+    test('non-git folder returns null state and its own canonical projectKey', async () => {
+      const plain = join(root, 'plain')
+      mkdirSync(plain)
+      expect(await inspectWorktrees(plain)).toBeNull()
+      expect(await projectKey(plain)).toBe(realpathSync(plain))
+      expect(await branchStatus(plain)).toBeNull()
+    })
+
+    test('normal repo lists only main checkout with isLinked: false', async () => {
+      const main = initRepo(join(root, 'repo'))
+      const state = await inspectWorktrees(main)
+      expect(state).not.toBeNull()
+      expect(state?.isLinked).toBe(false)
+      expect(state?.mainRoot).toBe(main)
+      expect(state?.projectKey).toBe(main)
+      expect(state?.worktrees).toHaveLength(1)
+      expect(state?.worktrees[0]).toMatchObject({
+        path: main,
+        branch: 'main',
+        isMain: true,
+        active: true,
+        missing: false,
+        locked: false,
+        dirty: null,
+      })
+      expect(await projectKey(main)).toBe(main)
+      expect(await branchStatus(main)).toMatchObject({
+        branch: 'main',
+        isLinked: false,
+        mainRoot: main,
+      })
+    })
+
+    test('linked worktree (and subdirectory inside it) shares main projectKey', async () => {
+      const main = initRepo(join(root, 'my-app'))
+      const wt = join(root, 'my-app-feat')
+      git(['worktree', 'add', '-b', 'feat/cards', wt], main)
+      const wtReal = realpathSync(wt)
+      const sub = join(wtReal, 'lib', 'web')
+      mkdirSync(sub, { recursive: true })
+
+      expect(await projectKey(wtReal)).toBe(main)
+      expect(await projectKey(sub)).toBe(main)
+
+      const state = await inspectWorktrees(wtReal)
+      expect(state?.isLinked).toBe(true)
+      expect(state?.mainRoot).toBe(main)
+      expect(state?.projectKey).toBe(main)
+      expect(state?.worktrees).toHaveLength(2)
+      expect(state?.worktrees.find((w) => w.isMain)?.path).toBe(main)
+      const linked = state?.worktrees.find((w) => !w.isMain)
+      expect(linked).toMatchObject({
+        path: wtReal,
+        branch: 'feat/cards',
+        active: true,
+        missing: false,
+        locked: false,
+      })
+
+      const branch = await branchStatus(wtReal)
+      expect(branch).toMatchObject({
+        branch: 'feat/cards',
+        isLinked: true,
+        mainRoot: main,
+      })
+    })
+
+    test('handles detached HEAD, locked worktree with/without reason, and missing/stale worktree', async () => {
+      const main = initRepo(join(root, 'repo'))
+      const detachedWt = join(root, 'wt-detached')
+      const lockedWt = join(root, 'wt-locked')
+      const missingWt = join(root, 'wt-missing')
+      git(['worktree', 'add', '--detach', detachedWt], main)
+      git(['worktree', 'add', '-b', 'locked-branch', lockedWt], main)
+      git(['worktree', 'lock', '--reason', 'on USB drive', lockedWt], main)
+      git(['worktree', 'add', '-b', 'gone-branch', missingWt], main)
+      rmSync(missingWt, { recursive: true, force: true })
+
+      const state = await inspectWorktrees(main)
+      const byBranch = (b: string | null) => state?.worktrees.find((w) => w.branch === b)
+
+      const detached = byBranch(null)
+      expect(detached?.head).toMatch(/^[0-9a-f]{7,12}$/)
+
+      const locked = byBranch('locked-branch')
+      expect(locked?.locked).toBe(true)
+      expect(locked?.lockReason).toBe('on USB drive')
+
+      const missing = byBranch('gone-branch')
+      expect(missing?.missing).toBe(true)
+    })
+
+    test('handles relative gitdir in .git file and Git 2.48+ relative worktree gitdir', async () => {
+      const main = initRepo(join(root, 'repo'))
+      const wt = join(root, 'wt-rel')
+      mkdirSync(wt, { recursive: true })
+      const entryDir = join(main, '.git', 'worktrees', 'wt-rel')
+      mkdirSync(entryDir, { recursive: true })
+      writeFileSync(join(wt, '.git'), 'gitdir: ../repo/.git/worktrees/wt-rel\n')
+      writeFileSync(join(entryDir, 'commondir'), '../..\n')
+      writeFileSync(join(entryDir, 'gitdir'), '../../../../wt-rel/.git\n')
+      writeFileSync(join(entryDir, 'HEAD'), 'ref: refs/heads/rel-branch\n')
+
+      const wtReal = realpathSync(wt)
+      const state = await inspectWorktrees(wtReal)
+      expect(state?.isLinked).toBe(true)
+      expect(state?.mainRoot).toBe(main)
+      expect(state?.projectKey).toBe(main)
+      expect(state?.worktrees.find((w) => w.branch === 'rel-branch')?.path).toBe(wtReal)
+    })
+
+    test('does not misclassify a submodule as a linked worktree', async () => {
+      const superRepo = initRepo(join(root, 'super'))
+      const modGitDir = join(superRepo, '.git', 'modules', 'sub')
+      const subDir = join(superRepo, 'sub')
+      mkdirSync(modGitDir, { recursive: true })
+      mkdirSync(subDir, { recursive: true })
+      writeFileSync(join(modGitDir, 'HEAD'), 'ref: refs/heads/main\n')
+      writeFileSync(join(subDir, '.git'), 'gitdir: ../.git/modules/sub\n')
+
+      expect(await projectKey(subDir)).toBe(realpathSync(subDir))
+      const state = await inspectWorktrees(subDir)
+      expect(state?.isLinked).toBe(false)
+      expect(state?.projectKey).toBe(realpathSync(subDir))
+    })
+
+    test('bare repository worktree uses its own root as projectKey and omits main checkout', async () => {
+      const bare = join(root, 'bare.git')
+      mkdirSync(bare, { recursive: true })
+      git(['init', '--bare', '-b', 'main'], bare)
+      const seed = initRepo(join(root, 'seed'))
+      git(['remote', 'add', 'origin', bare], seed)
+      git(['push', 'origin', 'main'], seed)
+      const wt = join(root, 'bare-wt')
+      git(['worktree', 'add', wt, 'main'], bare)
+      const wtReal = realpathSync(wt)
+
+      const state = await inspectWorktrees(wtReal)
+      expect(state?.isLinked).toBe(true)
+      expect(state?.mainRoot).toBeNull()
+      expect(state?.projectKey).toBe(wtReal)
+      expect(state?.worktrees.some((w) => w.isMain)).toBe(false)
+      expect(state?.worktrees.find((w) => w.path === wtReal)?.active).toBe(true)
+    })
+
+    test('resolves symlinked worktree path canonically', async () => {
+      const main = initRepo(join(root, 'repo'))
+      const link = join(root, 'repo-link')
+      symlinkSync(main, link)
+      expect(await projectKey(link)).toBe(main)
+      expect((await inspectWorktrees(link))?.projectKey).toBe(main)
+    })
+
+    test('detectProject uses basename(mainRoot) for non-JS repos without package.json', async () => {
+      const main = initRepo(join(root, 'phoenix-app'))
+      const wt = join(root, 'wt-feat-slug')
+      git(['worktree', 'add', '-b', 'feat', wt], main)
+      const detected = await detectProject(realpathSync(wt), null, 'npm', main)
+      expect(detected.project.name).toBe(basename(main))
+    })
+  })
+
+  test('rejects unidirectional spoofed .git pointer and .git symlink', async () => {
+    const trusted = initRepo(join(root, 'trusted'))
+    const realWt = join(root, 'trusted-wt')
+    git(['worktree', 'add', '-b', 'feat-real', realWt], trusted)
+
+    // Untrusted dir with a one-line .git file pointing at trusted's worktree metadata.
+    const spoofed = join(root, 'spoofed')
+    mkdirSync(spoofed, { recursive: true })
+    writeFileSync(
+      join(spoofed, '.git'),
+      `gitdir: ${join(trusted, '.git', 'worktrees', 'trusted-wt')}\n`,
+    )
+    const spoofedReal = realpathSync(spoofed)
+    expect(await projectKey(spoofedReal)).toBe(spoofedReal)
+    expect((await inspectWorktrees(spoofedReal))?.isLinked).toBe(false)
+
+    // Untrusted dir with a .git symlink pointing at trusted/.git.
+    const symlinked = join(root, 'symlinked-dot-git')
+    mkdirSync(symlinked, { recursive: true })
+    symlinkSync(join(trusted, '.git'), join(symlinked, '.git'))
+    expect(await inspectWorktrees(symlinked)).toBeNull()
+    expect(await projectKey(symlinked)).toBe(realpathSync(symlinked))
+  })
+
+  test('disambiguates linked worktree named main and handles symlinked worktree directory', async () => {
+    const main = initRepo(join(root, 'app'))
+    git(['checkout', '-b', 'develop'], main)
+    const linkedMain = join(root, 'main')
+    git(['worktree', 'add', linkedMain, 'main'], main)
+    const linkedLink = join(root, 'main-link')
+    symlinkSync(linkedMain, linkedLink)
+
+    const state = await inspectWorktrees(main)
+    const ids = state?.worktrees.map((w) => w.id) ?? []
+    expect(new Set(ids).size).toBe(ids.length)
+    expect((await inspectWorktrees(linkedLink))?.projectKey).toBe(main)
+  })
 })

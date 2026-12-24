@@ -737,12 +737,13 @@ export async function detectProject(
   root: string,
   preferredApp: string | null = null,
   fallback: PackageManagerFallback = 'npm',
+  mainRoot: string | null = null,
 ): Promise<DetectedProject> {
   const pkg = await readPackageJson(root)
   const packageManager = await detectPackageManager(root, pkg, fallback)
   const base = {
     root,
-    name: pkg?.name || basename(root),
+    name: pkg?.name || basename(mainRoot ?? root),
     packageManager,
     ...(pkg ? {} : { noPackageJson: true }),
   }

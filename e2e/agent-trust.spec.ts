@@ -100,7 +100,8 @@ test('a trusted project starts the agent without asking, and Gui leaves its bran
 
   // The first message on main starts no branch: Git is the agent's and the terminal's.
   expect(git(root, 'branch', '--format=%(refname:short)').trim()).toBe('main')
-  // The project button names the branch after the project, read only: no menu of its own.
-  await expect(session.chrome.getByRole('button', { name: /, branch main$/ })).toBeVisible()
-  await expect(session.chrome.getByRole('button', { name: /^Branch / })).toHaveCount(0)
+  // The project button and branch/worktree pill are now split in the toolbar.
+  await expect(
+    session.chrome.getByRole('button', { name: /Switch worktree \(main\)/ }),
+  ).toBeVisible()
 })

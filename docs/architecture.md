@@ -24,6 +24,14 @@ The preview never receives Gui's UI preload (`src/preload/index.ts`). Its own pr
 
 For plain HTML folders (`index.html` at the root with no `package.json` dev script), `src/main/static-server.ts` serves contained non-hidden files over loopback (`127.0.0.1`, strict `Host` check, streaming byte-range support) and watches for edits so the preview reloads in place without needing Node.js.
 
+Projects can also attach to an already-running loopback dev server (`mode: 'attach'`) with TCP health polling and optional bounded log-file tailing.
+
+## Git worktrees
+
+`src/main/worktrees.ts`, `src/main/worktree-ops.ts`, `src/renderer/src/app/worktree-sheet.tsx`
+
+Worktrees are discovered purely from the filesystem (never spawning `git` before trust) and keyed by shared `projectKey` (`canonical(mainRoot)` for non-bare linked worktrees). Shared prefs (`apps`, `askRoots`, `guides`, `previewTargets`) and repository trust inherit across worktrees, divergent `trusted-scripts.json` entries save per worktree without clobbering main, and `start-commands.json` inherits only `spawn` commands (never `attach` URLs). Git mutations (`create`, `remove`, `prune`, `status --porcelain=v1` with `GIT_OPTIONAL_LOCKS=0`) run only through `src/main/process.ts` on trusted projects with `-c core.fsmonitor=false`.
+
 ## Terminals
 
 `src/main/terminals.ts`, `src/main/output.ts`, `src/renderer/src/app/drawer.tsx`

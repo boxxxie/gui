@@ -114,7 +114,9 @@ export const FileText = icon(SYMBOLS.FileText, Lucide.FileText)
 export const Folder = icon(SYMBOLS.Folder, Lucide.Folder)
 export const FolderOpen = icon(SYMBOLS.FolderOpen, Lucide.FolderOpen)
 export const FolderPlus = icon(SYMBOLS.FolderPlus, Lucide.FolderPlus)
+export const GitBranch: IconComponent = Lucide.GitBranch
 export const Globe = icon(SYMBOLS.Globe, Lucide.Globe)
+export const Lock: IconComponent = Lucide.Lock
 // Lucide's dotted grip: the system's line.3.horizontal reads as a menu, not a drag handle.
 export const GripVertical: IconComponent = Lucide.GripVertical
 export const History = icon(SYMBOLS.History, Lucide.History)

@@ -1,10 +1,32 @@
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { IS_WINDOWS } from '../shared/platform'
-import { gitDirOf } from './branch'
+import type { WorktreeInfo, WorktreeState } from '../shared/types'
 import { findGit } from './executables'
 import { execFile } from './process'
+
+/** A checkout's own git folder, and the `.git` it was found by. */
+export interface GitDir {
+  /** The checkout's `.git`: a folder, or in a linked worktree or a submodule a file */
+  dotGit: string
+  dir: string
+}
+
+/** The git folder of the checkout `root` is in; null outside a repository. Reads files only. */
+export async function gitDirOf(root: string): Promise<GitDir | null> {
+  for (let top = resolve(root); ; top = dirname(top)) {
+    const dotGit = join(top, '.git')
+    const info = await lstat(dotGit).catch(() => null)
+    if (info) {
+      if (!info.isFile()) return { dotGit, dir: dotGit }
+      // `.git` is a file in a linked worktree or a submodule: it points at the real one.
+      const pointer = /^gitdir: (.+)$/m.exec(await readFile(dotGit, 'utf8').catch(() => ''))
+      return pointer?.[1] ? { dotGit, dir: resolve(top, pointer[1].trim()) } : null
+    }
+    if (dirname(top) === top) return null
+  }
+}
 
 /*
  * The toolbar's worktree menu: the checkouts of the open project's repository, to open one in
@@ -196,4 +218,248 @@ export const worktreeName = ({ branch, head }: WorktreeEntry) =>
 export function worktreeFolder(path: string, home = homedir()) {
   const rel = IS_WINDOWS ? null : within(home, path)
   return cutMiddle(rel ? join('~', rel) : path, MAX_FOLDER)
+}
+
+/**
+ * Pure-filesystem git worktree discovery.
+ * NEVER spawns `git`: repositories can execute hooks or fsmonitor on any git invocation,
+ * and Gui inspects worktrees as projects open before anything is trusted.
+ */
+
+export function normalizePathKey(path: string): string {
+  const forward = path.replace(/\\/g, '/').replace(/\/+$/, '')
+  return forward.replace(/^([A-Z]):(?=\/|$)/, (_, drive: string) => `${drive.toLowerCase()}:`)
+}
+
+export function samePathKey(a: string, b: string): boolean {
+  return normalizePathKey(a) === normalizePathKey(b)
+}
+
+async function canonicalPath(path: string): Promise<string> {
+  try {
+    return await realpath(path)
+  } catch {
+    return resolve(path)
+  }
+}
+
+async function readTrimmed(path: string): Promise<string | null> {
+  try {
+    const content = await readFile(path, 'utf8')
+    return content.trim()
+  } catch {
+    return null
+  }
+}
+
+function parseHead(content: string | null): { branch: string | null; head: string | null } {
+  if (!content) return { branch: null, head: null }
+  const ref = /^ref: refs\/heads\/(.+)$/.exec(content)
+  if (ref?.[1]) return { branch: ref[1], head: null }
+  if (/^[0-9a-f]{7,40}$/i.test(content)) return { branch: null, head: content.slice(0, 7) }
+  return { branch: null, head: null }
+}
+
+async function parseLockFile(
+  entryDir: string,
+): Promise<{ locked: boolean; lockReason: string | null }> {
+  const lockPath = join(entryDir, 'locked')
+  const info = await lstat(lockPath).catch(() => null)
+  if (!info) return { locked: false, lockReason: null }
+  const reason = (await readTrimmed(lockPath)) || null
+  return { locked: true, lockReason: reason }
+}
+
+async function isBareConfig(commonDir: string): Promise<boolean> {
+  const config = await readTrimmed(join(commonDir, 'config'))
+  if (!config) return false
+  return /^\s*bare\s*=\s*(?:true|yes|on|1)\s*(?:[#;].*)?$/im.test(config)
+}
+
+export interface GitLayout {
+  /** Top directory containing `.git` */
+  top: string
+  /** This checkout's gitdir (`.git`, `<commonDir>/worktrees/<id>`, or `.git/modules/<name>`) */
+  gitDir: string
+  /** Shared repository common dir (equal to `gitDir` for normal repos and submodules) */
+  commonDir: string
+  /** True only for a real linked worktree (under `<commonDir>/worktrees/<id>` with `commondir`) */
+  isLinked: boolean
+  /** True when `commonDir` is a bare repository */
+  isBare: boolean
+  /** Canonical main checkout root for non-bare repos; null for bare repos or submodules */
+  mainRoot: string | null
+  /** Shared project identity key across linked worktrees */
+  projectKey: string
+  /** Checked-out branch and optional short SHA for `top` */
+  branch: string | null
+  head: string | null
+}
+
+/** Resolves `.git` layout walking upward from `root`, reading files only. */
+export async function resolveGitLayout(root: string): Promise<GitLayout | null> {
+  const start = await canonicalPath(resolve(root))
+  for (let dir = start; ; dir = dirname(dir)) {
+    const dotGit = join(dir, '.git')
+    const info = await lstat(dotGit).catch(() => null)
+    if (info) {
+      if (info.isSymbolicLink() || (!info.isFile() && !info.isDirectory())) return null
+      return readGitLayout(dir, dotGit, info.isFile())
+    }
+    if (dirname(dir) === dir) return null
+  }
+}
+
+async function readGitLayout(
+  top: string,
+  dotGit: string,
+  dotGitIsFile: boolean,
+): Promise<GitLayout | null> {
+  const topCanonical = await canonicalPath(top)
+  let gitDir = dotGit
+  if (dotGitIsFile) {
+    const content = await readTrimmed(dotGit)
+    const pointer = content ? /^gitdir: (.+)$/m.exec(content) : null
+    if (!pointer?.[1]) return null
+    const rawTarget = pointer[1].trim()
+    gitDir = isAbsolute(rawTarget) ? resolve(rawTarget) : resolve(topCanonical, rawTarget)
+  }
+  const gitDirCanonical = await canonicalPath(gitDir)
+
+  // A linked worktree has a `commondir` file inside `<commonDir>/worktrees/<id>/` and a
+  // bidirectional `<gitDir>/gitdir` back-pointer referencing `<top>/.git`.
+  // A submodule lives under `<super>/.git/modules/<name>` and has no `commondir`.
+  let commonDirCanonical = gitDirCanonical
+  let isLinked = false
+  if (dotGitIsFile) {
+    const rawCommon = await readTrimmed(join(gitDirCanonical, 'commondir'))
+    if (rawCommon) {
+      const resolvedCommon = isAbsolute(rawCommon)
+        ? resolve(rawCommon)
+        : resolve(gitDirCanonical, rawCommon)
+      commonDirCanonical = await canonicalPath(resolvedCommon)
+      const parentName = basename(dirname(gitDirCanonical))
+      if (
+        parentName === 'worktrees' &&
+        samePathKey(dirname(dirname(gitDirCanonical)), commonDirCanonical)
+      ) {
+        const rawBack = await readTrimmed(join(gitDirCanonical, 'gitdir'))
+        if (rawBack) {
+          const backDotGit = isAbsolute(rawBack)
+            ? resolve(rawBack)
+            : resolve(gitDirCanonical, rawBack)
+          const backTop = await canonicalPath(dirname(backDotGit))
+          if (basename(backDotGit) === '.git' && samePathKey(backTop, topCanonical)) {
+            isLinked = true
+          }
+        }
+      }
+    }
+  }
+
+  const head = parseHead(await readTrimmed(join(gitDirCanonical, 'HEAD')))
+  const isBare = isLinked
+    ? (await isBareConfig(commonDirCanonical)) || basename(commonDirCanonical) !== '.git'
+    : false
+  const isSubmodule = dotGitIsFile && !isLinked
+  const mainRoot = isBare
+    ? null
+    : isSubmodule
+      ? topCanonical
+      : isLinked
+        ? await canonicalPath(dirname(commonDirCanonical))
+        : topCanonical
+  const key = mainRoot ?? topCanonical
+
+  return {
+    top: topCanonical,
+    gitDir: gitDirCanonical,
+    commonDir: commonDirCanonical,
+    isLinked,
+    isBare,
+    mainRoot,
+    projectKey: key,
+    branch: head.branch,
+    head: head.head,
+  }
+}
+
+/** Resolves the shared project key for `root` (canonical mainRoot for linked worktrees, else canonical root). */
+export async function projectKey(root: string): Promise<string> {
+  const layout = await resolveGitLayout(root)
+  if (layout) return layout.projectKey
+  return canonicalPath(root)
+}
+
+/** Discovers all worktrees in the repository containing `root`; null outside a git repo. */
+export async function inspectWorktrees(root: string): Promise<WorktreeState | null> {
+  const layout = await resolveGitLayout(root)
+  if (!layout) return null
+
+  const activePath = layout.top
+  const worktrees: WorktreeInfo[] = []
+
+  // Main checkout entry (omitted for bare repositories; for submodules, the submodule itself).
+  if (layout.mainRoot) {
+    const mainHead = parseHead(
+      await readTrimmed(join(layout.isLinked ? layout.commonDir : layout.gitDir, 'HEAD')),
+    )
+    const exists = await stat(layout.mainRoot).then(
+      (i) => i.isDirectory(),
+      () => false,
+    )
+    worktrees.push({
+      id: 'main',
+      path: layout.mainRoot,
+      name: basename(layout.mainRoot),
+      branch: mainHead.branch,
+      head: mainHead.head,
+      isMain: true,
+      locked: false,
+      lockReason: null,
+      missing: !exists,
+      active: samePathKey(layout.mainRoot, activePath),
+      dirty: null,
+    })
+  }
+
+  // Linked worktree entries under `<commonDir>/worktrees/<id>`.
+  const worktreesDir = join(layout.commonDir, 'worktrees')
+  const entries = await readdir(worktreesDir, { withFileTypes: true }).catch(() => [])
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const entryDir = join(worktreesDir, entry.name)
+    const rawGitdir = await readTrimmed(join(entryDir, 'gitdir'))
+    if (!rawGitdir) continue
+    // Git 2.48+ `worktree.useRelativePaths = true` writes a relative `gitdir` pointer.
+    const dotGitFile = isAbsolute(rawGitdir) ? resolve(rawGitdir) : resolve(entryDir, rawGitdir)
+    const rawWtPath = dirname(dotGitFile)
+    const exists = await stat(rawWtPath).then(
+      (i) => i.isDirectory(),
+      () => false,
+    )
+    const wtPath = exists ? await canonicalPath(rawWtPath) : rawWtPath
+    const head = parseHead(await readTrimmed(join(entryDir, 'HEAD')))
+    const lock = await parseLockFile(entryDir)
+    worktrees.push({
+      id: entry.name === 'main' ? 'linked:main' : entry.name,
+      path: wtPath,
+      name: basename(wtPath),
+      branch: head.branch,
+      head: head.head,
+      isMain: false,
+      locked: lock.locked,
+      lockReason: lock.lockReason,
+      missing: !exists,
+      active: samePathKey(wtPath, activePath),
+      dirty: null,
+    })
+  }
+
+  return {
+    projectKey: layout.projectKey,
+    mainRoot: layout.mainRoot,
+    isLinked: layout.isLinked,
+    worktrees,
+  }
 }

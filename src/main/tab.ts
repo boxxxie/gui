@@ -134,7 +134,7 @@ import { track } from './analytics'
 import type { AppStartFailure } from './analytics-queue'
 import { portOf } from './app-address'
 import { AppWait, nothingAnswered } from './app-wait'
-import { isAutoApprove, setAutoApprove as saveAutoApprove } from './auto-approve'
+import { isAutoApprove, migrateAskRoots, setAutoApprove as saveAutoApprove } from './auto-approve'
 import { boardIdOf, canvasId, listBoards, viewFile, writeManifest } from './board'
 import { copyFrames, pastedFrames } from './board-clipboard'
 import { BoardSession } from './board-session'
@@ -291,7 +291,15 @@ import { isPublicWebsite, LOCAL_ADDRESS } from './web-session'
 import { Website, type WebsiteHooks } from './website'
 import { focusWindow, showWindow } from './window-presentation'
 import { lookupProjectSetting, mainWorktreeRoot } from './worktree'
-import { hasOtherWorktree, listWorktrees, worktreeFolder, worktreeName } from './worktrees'
+import { pruneWorktrees } from './worktree-ops'
+import {
+  hasOtherWorktree,
+  inspectWorktrees,
+  listWorktrees,
+  projectKey as resolveProjectKey,
+  worktreeFolder,
+  worktreeName,
+} from './worktrees'
 
 export type { TabHost, TabState } from './tab-host'
 
@@ -937,6 +945,8 @@ export class ProjectTab implements ChatPanelOwner {
   private staticReloadQueued = false
   /** One-shot URL from `gui --url <url-with-path>` to navigate once attached. */
   private pendingAttachUrl: string | null = null
+  /** Sequence guard so overlapping refreshWorktrees calls never patch stale disk state. */
+  private worktreeRefreshSeq = 0
   /** A `gui --url` re-attach arrived while setup or retryStartup was already in flight. */
   private pendingCliReattach = false
   /** When Gui last restarted the app by itself, for MAX_AUTO_RESTARTS */
@@ -1110,7 +1120,11 @@ export class ProjectTab implements ChatPanelOwner {
     return new Guides(() => this.previewHost(), {
       inspector,
       scale: () => this.emulation.scale,
-      root: () => this.state.remote?.origin ?? this.state.project?.root ?? null,
+      root: () =>
+        this.state.remote?.origin ??
+        this.state.project?.projectKey ??
+        this.state.project?.root ??
+        null,
       sendChrome: (channel, payload) => this.send(channel, payload),
       relayout: () => {
         this.patchPreview({ rulers: this.guides.on })
@@ -1449,7 +1463,9 @@ export class ProjectTab implements ChatPanelOwner {
         queuePauseReason: null,
         canSteer: false,
         whileWorking: getPrefs().whileWorking,
-        autoApprove: this.projectRoot === null || isAutoApprove(this.projectRoot),
+        autoApprove:
+          this.projectRoot === null ||
+          isAutoApprove(this.projectKey ?? this.projectRoot, this.projectRoot),
         ownPermissions: declaresOwnPermissions(this.state.agentId),
         autoNoteSeen: getPrefs().autoNoteSeen,
         toolNotice: null,
@@ -1502,10 +1518,12 @@ export class ProjectTab implements ChatPanelOwner {
       file = await claimHistoryFile(root)
       if (!resources.claim(file) || !current()) return
       const mainRoot = mainWorktreeRoot(root)
-      const [{ project, apps, choosing }, saved, branch] = await Promise.all([
-        resolveProject(root, lookupProjectSetting(getPrefs().apps, root) ?? null, defaultPm),
+      const key = await resolveProjectKey(root)
+      const [{ project, apps, choosing }, saved, branch, worktrees] = await Promise.all([
+        resolveProject(root, getPrefs().apps[key] ?? getPrefs().apps[root] ?? null, defaultPm),
         loadHistory(file),
         this.readBranch(root),
+        inspectWorktrees(root),
       ])
       if (!current()) return
       // Brand-new linked worktree tab: inherit the main worktree's active agent if enabled.
@@ -1519,6 +1537,12 @@ export class ProjectTab implements ChatPanelOwner {
       // Several apps and none picked yet: nothing runs until the user chooses one.
       const setup = await detectSetup(project, choosing ? apps : null, defaultPm)
       if (!current()) return
+      if (worktrees?.worktrees.length) {
+        migrateAskRoots(
+          key,
+          worktrees.worktrees.map((wt) => wt.path),
+        )
+      }
 
       if (
         !(await this.attachChat(
@@ -1530,6 +1554,7 @@ export class ProjectTab implements ChatPanelOwner {
           null,
           holdChat,
           inheritedAgent,
+          key,
         ))
       )
         return
@@ -1549,7 +1574,14 @@ export class ProjectTab implements ChatPanelOwner {
       terminals.on('change', () => this.patchDrawer({ terminals: terminals.list() }))
       this.resources.terminals = terminals
 
-      this.patch({ project, setup, devServer: devServer.state, drawer: closedDrawer(), branch })
+      this.patch({
+        project,
+        setup,
+        devServer: devServer.state,
+        drawer: closedDrawer(),
+        branch,
+        worktrees,
+      })
       this.showSavedTarget()
       this.layout()
       track('project_opened', { framework: startFramework(project, choosing) })
@@ -2381,6 +2413,7 @@ export class ProjectTab implements ChatPanelOwner {
     board: BoardSession | null,
     holdChat: boolean,
     inheritedAgent: AgentId | null = null,
+    prefsKey: string = root,
   ) {
     const tools = this.createPreviewTools(resources, current, board)
     this.resources.previewTools = tools
@@ -2422,7 +2455,17 @@ export class ProjectTab implements ChatPanelOwner {
     // Made now, or once the user shows the chat of an opening that began without one.
     const startChat = () => {
       if (!current()) return
-      this.startChat(root, file, saved, resources, recordings, current, board, inheritedAgent)
+      this.startChat(
+        root,
+        file,
+        saved,
+        resources,
+        recordings,
+        current,
+        board,
+        inheritedAgent,
+        prefsKey,
+      )
     }
     if (holdChat) {
       resources.heldChat = startChat
@@ -2449,6 +2492,7 @@ export class ProjectTab implements ChatPanelOwner {
     current: () => boolean,
     board: BoardSession | null,
     inheritedAgent: AgentId | null = null,
+    prefsKey: string = root,
   ) {
     // Opening doesn't wait for the shell's environment, still loading just after launch:
     // checkpoints' git, the agent and the dev server each wait for it before they spawn.
@@ -2459,6 +2503,7 @@ export class ProjectTab implements ChatPanelOwner {
       keepDirs: board ? [FRAMES_DIR, 'assets'] : undefined,
     })
     const chat = new ChatController(root, checkpoints, {
+      prefsKey,
       agentId: inheritedAgent ?? this.state.agentId,
       docked: getPrefs().chatSidebar,
       saved,
@@ -2704,6 +2749,7 @@ export class ProjectTab implements ChatPanelOwner {
       }
       // The agent may have switched branches itself.
       void this.refreshBranch()
+      void this.refreshWorktrees()
       if (!this.presence.outsideActive) {
         this.syncPresenceHold()
         // No next step is coming from this turn.
@@ -2757,8 +2803,12 @@ export class ProjectTab implements ChatPanelOwner {
         await this.keepScripts(project.root, agreedScripts(now, true, null))
         return this.agreed()
       }
-      // Only an app pick made on this checkout itself counts as consent to run its script.
-      const picked = isOwnAppPick(getPrefs().apps, project.root, project.appDir)
+      // Only an app pick made on this checkout (or shared project key) counts as consent.
+      const apps = getPrefs().apps
+      const appKey = project.projectKey ?? project.root
+      const picked =
+        isOwnAppPick(apps, project.root, project.appDir) ||
+        (!!project.appDir && (apps[appKey] ?? apps[project.root]) === project.appDir)
       const changed = startChanged(project, now, saved, picked)
       const installsChanged = installing ? changedInstalls(saved.installs, now.installs) : []
       if (!changed && installsChanged.length === 0) {
@@ -2997,9 +3047,10 @@ export class ProjectTab implements ChatPanelOwner {
     const devServer = this.resources.devServer
     const root = this.state.project?.root
     if (!devServer || !root || this.resources.chat?.turnRunning) return
+    const key = this.state.project?.projectKey ?? root
     const { project, apps, choosing } = await resolveProject(
       root,
-      lookupProjectSetting(getPrefs().apps, root) ?? null,
+      getPrefs().apps[key] ?? getPrefs().apps[root] ?? null,
       defaultPm,
     )
     if (!project.devCommand && !project.staticSite && !choosing) return
@@ -3096,6 +3147,7 @@ export class ProjectTab implements ChatPanelOwner {
       drawer: closedDrawer(),
       board: null,
       branch: null,
+      worktrees: null,
       preview: {
         ...this.state.preview,
         // A canvas frame's own size goes with its canvas; a project has devices only.
@@ -3467,7 +3519,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (target !== 'web' && !preview.devices.includes(target)) return
     // The page goes out of sight: the keyboard mustn't stay in it.
     if (target !== 'web' && this.preview.webContents.isFocused()) this.host.win.webContents.focus()
-    if (remember && !remote) savePreviewTarget(project.root, target)
+    if (remember && !remote) savePreviewTarget(project.projectKey ?? project.root, target)
     this.showTarget(target)
     this.layout()
   }
@@ -3479,7 +3531,9 @@ export class ProjectTab implements ChatPanelOwner {
   private showSavedTarget() {
     const { project, preview } = this.state
     if (!project) return
+    const key = project.projectKey ?? project.root
     const target =
+      getPrefs().previewTargets[key] ??
       lookupProjectSetting(getPrefs().previewTargets, project.root) ??
       (project.expo ? 'iphone' : 'web')
     if (target !== preview.target) this.showTarget(target)
@@ -5730,7 +5784,9 @@ export class ProjectTab implements ChatPanelOwner {
     const project = this.state.project
     if (!project || !this.apps.some((app) => app.dir === dir)) return
     if (this.resources.devServer && this.switchingApp === this.resources.devServer) return
-    setPrefs({ apps: { ...getPrefs().apps, [project.root]: dir } })
+    const key = project.projectKey ?? project.root
+    const { [project.root]: _legacy, ...rest } = getPrefs().apps
+    setPrefs({ apps: { ...rest, [key]: dir } })
     // Picking an app is picking what runs: a start command set in Gui gives way.
     if (project.custom) void saveStartCommand(project.root, null).catch(() => undefined)
     void this.runApp(dir)
@@ -6206,9 +6262,10 @@ export class ProjectTab implements ChatPanelOwner {
     this.staticReloadQueued = false
     devServer.clearExit()
     await devServer.stopAndWait()
+    const key = this.state.project?.projectKey ?? root
     const { project, apps, choosing } = await resolveProject(
       root,
-      lookupProjectSetting(getPrefs().apps, root) ?? null,
+      getPrefs().apps[key] ?? getPrefs().apps[root] ?? null,
       defaultPm,
     )
     const setup = await detectSetup(project, choosing ? apps : null, defaultPm)
@@ -6329,7 +6386,9 @@ export class ProjectTab implements ChatPanelOwner {
     if (!input) {
       if (!project.custom)
         return `Gui already runs the start command it detects.\n\n${describeServer(this.state)}`
-      await saveStartCommand(project.root, null)
+      const resetRoot =
+        project.startCommandScope === 'main' && project.mainRoot ? project.mainRoot : project.root
+      await saveStartCommand(resetRoot, null)
       return this.restartForAgent()
     }
     const checked = input.url?.trim() ? validateStartCommandUrl(input.url) : null
@@ -6384,10 +6443,13 @@ export class ProjectTab implements ChatPanelOwner {
    */
   async setStartCommand(input: StartCommandInput | null) {
     if (this.state.remote) return
-    const root = this.state.project?.root
-    if (!root) return
+    const project = this.state.project
+    const root = project?.root
+    if (!root || !project) return
     const start = input ? await validateStartCommand(root, input) : null
-    await saveStartCommand(root, start)
+    const saveRoot =
+      !start && project.startCommandScope === 'main' && project.mainRoot ? project.mainRoot : root
+    await saveStartCommand(saveRoot, start)
     // They wrote it: a spawn command runs without asking. Install scripts they haven't seen
     // still ask. Attaching does not run project code, so it never grants execution trust.
     if (start && !isAttachStartCommand(start)) await this.trustCommand(root)
@@ -6437,17 +6499,63 @@ export class ProjectTab implements ChatPanelOwner {
     void this.resources.chat?.cancel()
   }
 
+  /** True when this tab's agent currently has a turn in progress. */
+  get turnRunning(): boolean {
+    return Boolean(this.resources.chat?.turnRunning)
+  }
+
+  /** True when the open project is a linked git worktree (not the main checkout). */
+  get isLinkedWorktree(): boolean {
+    return Boolean(this.state.project?.isLinkedWorktree)
+  }
+
+  /** Optional branch/worktree disambiguation label shown in the tab strip. */
+  get subtitle(): string | null {
+    if (!this.state.project?.isLinkedWorktree) return null
+    return this.state.branch?.branch ?? 'No branch'
+  }
+
+  /** Re-discovers git worktrees from disk without spawning git. */
+  async refreshWorktrees() {
+    const root = this.state.project?.root
+    if (!root || this.state.remote || this.resources.board || this.disposed) return
+    const generation = this.resources.generation
+    const seq = ++this.worktreeRefreshSeq
+    const next = await inspectWorktrees(root)
+    if (
+      !this.resources.stillCurrent(generation) ||
+      this.disposed ||
+      seq !== this.worktreeRefreshSeq
+    )
+      return
+    if (JSON.stringify(next) !== JSON.stringify(this.state.worktrees ?? null)) {
+      this.patch({ worktrees: next })
+    }
+  }
+
+  /** Shared project identity key across linked worktrees (canonical main root, or own root). */
+  get projectKey(): string | null {
+    return this.state.project?.projectKey ?? this.state.project?.root ?? null
+  }
+
+  /** Whether the active custom start command belongs to this worktree or fell back to main. */
+  get startCommandScope(): 'worktree' | 'main' | null {
+    return this.state.project?.startCommandScope ?? null
+  }
+
   /** Auto mode for this tab's project (see ChatMeta.autoApprove); off without one or on remote tabs. */
   get autoApprove() {
     if (this.state.remote) return false
     const root = this.state.project?.root
-    return root !== undefined && isAutoApprove(root)
+    const key = this.state.project?.projectKey ?? root
+    return key !== undefined && isAutoApprove(key, root)
   }
 
   setAutoApprove(on: boolean) {
     if (this.state.remote) return
     const root = this.state.project?.root
-    if (root) saveAutoApprove(root, on)
+    const key = this.state.project?.projectKey ?? root
+    if (key) saveAutoApprove(key, on, root)
   }
 
   /** The model and effort settings the composer offers; null without a chat. */
@@ -8006,6 +8114,55 @@ export class ProjectTab implements ChatPanelOwner {
           ]
         : []),
       { type: 'separator' },
+      ...(this.state.worktrees
+        ? [
+            {
+              label: 'Worktrees',
+              submenu: [
+                ...this.state.worktrees.worktrees.map(
+                  (wt): MenuItemConstructorOptions => ({
+                    label: wt.branch ? `${wt.branch} (${wt.name})` : `No branch (${wt.name})`,
+                    type: 'radio',
+                    checked: wt.active,
+                    enabled: !wt.missing,
+                    click: () => {
+                      if (!wt.active) this.host.switchWorktree(wt.path, false)
+                    },
+                  }),
+                ),
+                { type: 'separator' as const },
+                {
+                  label: 'New Worktree…',
+                  click: () => this.host.setWorktreeSheetOpen(true),
+                },
+                ...(this.state.worktrees.worktrees.some((w) => w.missing)
+                  ? [
+                      {
+                        label: 'Prune Stale Worktrees',
+                        click: () => {
+                          const root = this.state.project?.root
+                          const generation = this.resources.generation
+                          if (!root) return
+                          void pruneWorktrees(root)
+                            .then(() => {
+                              if (!this.disposed && this.resources.stillCurrent(generation)) {
+                                void this.refreshWorktrees()
+                              }
+                            })
+                            .catch((error: unknown) => {
+                              dialog.showErrorBox(
+                                'Couldn’t prune worktrees',
+                                error instanceof Error ? error.message : String(error),
+                              )
+                            })
+                        },
+                      } as MenuItemConstructorOptions,
+                    ]
+                  : []),
+              ],
+            } as MenuItemConstructorOptions,
+          ]
+        : []),
       ...(this.apps.length > 1
         ? [
             {

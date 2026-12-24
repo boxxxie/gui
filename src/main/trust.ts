@@ -1,6 +1,7 @@
 import { type BrowserWindow, dialog, type MessageBoxOptions } from 'electron'
 import type { ConsentLine } from '../shared/types'
 import { canonical, isStrings, rootStore } from './root-store'
+import { inspectWorktrees, projectKey } from './worktrees'
 
 /**
  * Projects whose dev script the user has agreed to run. Opening a folder must not
@@ -13,18 +14,50 @@ const projects = rootStore(
 )
 
 export async function isTrusted(root: string) {
-  return (await projects.load()).includes(await canonical(root))
+  const [list, path, key] = await Promise.all([projects.load(), canonical(root), projectKey(root)])
+  if (list.includes(key) || list.includes(path)) return true
+  if (list.length === 0) return false
+  const state = await inspectWorktrees(root)
+  if (!state) return false
+  for (const wt of state.worktrees) {
+    if (list.includes(wt.path) || list.includes(await canonical(wt.path))) return true
+  }
+  return false
 }
 
 export async function listTrusted() {
-  return projects.load()
+  const list = await projects.load()
+  const seen = new Set<string>()
+  const unique: string[] = []
+  for (const entry of list) {
+    const key = await projectKey(entry)
+    if (seen.has(key)) continue
+    seen.add(key)
+    unique.push(key)
+  }
+  return unique
 }
 
-/** The project's dev script will ask again before it runs. */
+/** The project's dev script (and all linked worktrees sharing its key) will ask again before running. */
 export async function untrust(root: string) {
-  const path = await canonical(root)
-  await projects.update((trusted) => trusted.filter((p) => p !== root && p !== path))
-  await updateScripts(({ [path]: _gone, [root]: _given, ...rest }) => rest)
+  const [path, key, state] = await Promise.all([
+    canonical(root),
+    projectKey(root),
+    inspectWorktrees(root),
+  ])
+  const removeSet = new Set([root, path, key])
+  for (const wt of state?.worktrees ?? []) {
+    removeSet.add(wt.path)
+    removeSet.add(await canonical(wt.path))
+  }
+  await projects.update((trusted) => trusted.filter((p) => !removeSet.has(p)))
+  await updateScripts((saved) => {
+    const next: Record<string, TrustedScripts> = {}
+    for (const [k, v] of Object.entries(saved)) {
+      if (!removeSet.has(k)) next[k] = v
+    }
+    return next
+  })
 }
 
 /**
@@ -54,19 +87,30 @@ const isScripts = (value: unknown): value is TrustedScripts => {
 
 const { load: loadScripts, update: updateScripts } = rootStore('trusted-scripts.json', isScripts)
 
-/** The scripts the user last agreed to run in the project; null when none are kept. */
+/** The scripts the user last agreed to run in the project (worktree override first, then shared key). */
 export async function trustedScripts(root: string): Promise<TrustedScripts | null> {
-  return (await loadScripts())[await canonical(root)] ?? null
+  const [saved, path, key] = await Promise.all([loadScripts(), canonical(root), projectKey(root)])
+  return saved[path] ?? saved[key] ?? null
 }
 
+/**
+ * Records agreed scripts. For a linked worktree whose scripts diverge from main's already-saved
+ * record, stores under the worktree's own path so switching branches never ping-pongs re-prompts.
+ */
 export async function recordTrustedScripts(root: string, scripts: TrustedScripts) {
-  const path = await canonical(root)
-  await updateScripts((saved) => ({ ...saved, [path]: scripts }))
+  const [path, key] = await Promise.all([canonical(root), projectKey(root)])
+  await updateScripts((saved) => {
+    if (path !== key && saved[key] && JSON.stringify(saved[key]) !== JSON.stringify(scripts)) {
+      return { ...saved, [path]: scripts }
+    }
+    const { [path]: _override, ...rest } = saved
+    return { ...rest, [key]: scripts }
+  })
 }
 
 export async function trust(root: string) {
-  const path = await canonical(root)
-  await projects.update((trusted) => (trusted.includes(path) ? trusted : [...trusted, path]))
+  const key = await projectKey(root)
+  await projects.update((trusted) => (trusted.includes(key) ? trusted : [...trusted, key]))
 }
 
 /**

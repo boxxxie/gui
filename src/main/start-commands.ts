@@ -14,6 +14,7 @@ import {
 import { canonical, rootStore } from './root-store'
 import { mayHoldSecrets } from './secret-files'
 import { mainWorktreeRoot } from './worktree'
+import { resolveGitLayout } from './worktrees'
 
 /**
  * Start commands set in Gui, by project root: how to start a project whose app Gui can't
@@ -64,6 +65,31 @@ export async function getStartCommand(root: string): Promise<StartCommand | null
     if (rel === null || !isDir) return null
   }
   return inherited
+}
+
+export interface EffectiveStartCommand {
+  start: StartCommand
+  scope: 'worktree' | 'main'
+}
+
+/**
+ * Resolves the effective start command for `root`:
+ * - Worktree's own entry wins (`scope: 'worktree'`).
+ * - Otherwise inherits main's entry (`scope: 'main'`) ONLY for `spawn` commands —
+ *   NEVER silently inheriting an `attach` URL from the main checkout.
+ */
+export async function getEffectiveStartCommand(
+  root: string,
+): Promise<EffectiveStartCommand | null> {
+  const [saved, path, layout] = await Promise.all([load(), canonical(root), resolveGitLayout(root)])
+  const own = saved[path]
+  if (own) return { start: own, scope: 'worktree' }
+  const key = layout?.projectKey ?? path
+  if (key === path) return null
+  const inherited = saved[key]
+  if (!inherited || isAttachStartCommand(inherited)) return null
+  // Never inherit main's fixed preview URL onto a linked worktree (would collide with main's port).
+  return { start: { ...inherited, url: null }, scope: 'main' }
 }
 
 export async function listStartCommands() {
@@ -279,15 +305,45 @@ export async function resolveProject(
   preferredApp: string | null,
   fallback: PackageManagerFallback = 'npm',
 ): Promise<DetectedProject> {
-  const [detected, custom] = await Promise.all([
-    detectProject(root, preferredApp, fallback),
-    getStartCommand(root),
+  const layout = await resolveGitLayout(root)
+  const key = layout?.projectKey ?? (await canonical(root))
+  const mainRoot = layout?.mainRoot ?? null
+  const isLinkedWorktree = layout?.isLinked ?? false
+  const [detected, effective] = await Promise.all([
+    detectProject(root, preferredApp, fallback, isLinkedWorktree ? mainRoot : null),
+    getEffectiveStartCommand(root),
   ])
-  if (!custom) return detected
+  const identity = {
+    projectKey: key,
+    mainRoot,
+    isLinkedWorktree,
+    startCommandScope: effective?.scope ?? null,
+  }
+  const custom = effective?.start ?? null
+  if (!custom) {
+    return {
+      ...detected,
+      project: { ...detected.project, ...identity },
+    }
+  }
+  if (!isAttachStartCommand(custom) && effective?.scope === 'main' && custom.dir !== null) {
+    const rel = await realRelative(root, join(root, custom.dir))
+    const isDir = await stat(join(root, custom.dir)).then(
+      (info) => info.isDirectory(),
+      () => false,
+    )
+    if (rel === null || !isDir) {
+      return {
+        ...detected,
+        project: { ...detected.project, ...identity, startCommandScope: null },
+      }
+    }
+  }
   if (isAttachStartCommand(custom)) {
     return {
       project: {
         ...detected.project,
+        ...identity,
         devCommand: null,
         devScript: null,
         appDir: null,
@@ -302,6 +358,7 @@ export async function resolveProject(
   return {
     project: {
       ...detected.project,
+      ...identity,
       devCommand: custom.command,
       devScript: custom.command,
       appDir: custom.dir,

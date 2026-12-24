@@ -77,6 +77,11 @@ export interface AllIpcRequests {
   [Invoke.boardChatCover]: Contract<'boardChatCover'>
   [Invoke.boardSharpen]: Contract<'boardSharpen'>
   [Invoke.getRulers]: Contract<'getRulers'>
+  [Invoke.worktreeDefaultPath]: Contract<'worktreeDefaultPath'>
+  [Invoke.createWorktree]: Contract<'createWorktree'>
+  [Invoke.removeWorktree]: Contract<'removeWorktree'>
+  [Invoke.pruneWorktrees]: Contract<'pruneWorktrees'>
+  [Invoke.worktreeDirty]: Contract<'worktreeDirty'>
 }
 
 export interface IpcRequests {

@@ -130,6 +130,11 @@ export const Invoke = {
   boardChatCover: 'board:chat-cover',
   boardSharpen: 'board:sharpen',
   getRulers: 'rulers:get',
+  worktreeDefaultPath: 'worktree:default-path',
+  createWorktree: 'worktree:create',
+  removeWorktree: 'worktree:remove',
+  pruneWorktrees: 'worktree:prune',
+  worktreeDirty: 'worktree:dirty',
 } as const
 
 /** Renderer → main, fire and forget */
@@ -144,6 +149,8 @@ export const Send = {
   showChatMenu: 'menu:chat',
   showProjectMenu: 'menu:project',
   showWorktreeMenu: 'menu:worktrees',
+  setWorktreeSheetOpen: 'worktree:sheet',
+  switchWorktree: 'worktree:switch',
   setAgent: 'agent:set',
   checkAgents: 'agents:check',
   installNode: 'node:install',
@@ -970,6 +977,19 @@ export interface GuiApi {
    * again; rejects with what's wrong with it
    */
   setStartCommand(start: StartCommandInput | null): Promise<void>
+  worktreeDefaultPath(branch: string): Promise<string>
+  createWorktree(input: {
+    branch: string
+    existingBranch: boolean
+    baseRef?: string | null
+    path?: string | null
+    openInNewTab?: boolean
+  }): Promise<string>
+  removeWorktree(targetPath: string): Promise<void>
+  pruneWorktrees(): Promise<void>
+  worktreeDirty(): Promise<Record<string, boolean | null>>
+  setWorktreeSheetOpen(open: boolean): void
+  switchWorktree(targetPath: string, newTab?: boolean): void
   /**
    * Sets up the chat's own agent (`ChatMeta.agent`): downloads it, signs in, or checks it
    * again, whichever it needs next. Held messages go out once it's ready.

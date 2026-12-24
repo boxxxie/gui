@@ -107,6 +107,13 @@ export const SHORTCUTS = {
     group: 'app',
     description: `Copy a GitHub repository to ${YOUR_COMPUTER} and open it`,
   },
+  switchWorktree: {
+    label: 'Switch Worktree…',
+    accelerator: 'Alt+CmdOrCtrl+B',
+    menu: 'file',
+    group: 'app',
+    description: 'Switch to another git worktree in this repository',
+  },
   closeWindow: {
     label: 'Close Window',
     accelerator: 'Shift+CmdOrCtrl+W',

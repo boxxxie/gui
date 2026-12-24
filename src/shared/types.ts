@@ -171,6 +171,14 @@ export type PackageManager = 'bun' | 'pnpm' | 'yarn' | 'npm'
 
 export interface ProjectInfo {
   root: string
+  /** Shared project identity across linked worktrees (canonical main root, or own root). */
+  projectKey?: string
+  /** Main working tree root when in a non-bare git repo; null for bare/non-git/submodules. */
+  mainRoot?: string | null
+  /** True when this checkout is a linked git worktree rather than the main checkout. */
+  isLinkedWorktree?: boolean
+  /** Whether the active custom start command comes from this worktree or fell back to main. */
+  startCommandScope?: 'worktree' | 'main' | null
   name: string
   packageManager: PackageManager
   devCommand: string | null
@@ -346,6 +354,8 @@ export interface RecentProject {
   root: string
   name: string
   openedAt: number
+  /** Most recently opened linked worktree for this main checkout (reopened if it still exists). */
+  lastWorktree?: string
   /** Its chat's last message and when it was sent; absent with no chat (or in the saved list) */
   chat?: { prompt: string; at: number } | null
 }
@@ -355,7 +365,44 @@ export interface BranchStatus {
   /** Null when no branch is checked out */
   branch: string | null
   /** The project is trusted and its repository has another worktree: its name opens the menu */
-  worktrees: boolean
+  worktrees?: boolean
+  /** Short commit hash when HEAD is detached (or available) */
+  head?: string | null
+  /** True when this checkout is a linked git worktree */
+  isLinked?: boolean
+  /** Canonical main checkout root for non-bare repos; null for bare repos / submodules */
+  mainRoot?: string | null
+}
+
+/** One git worktree discovered purely from the filesystem (no git subprocess spawn). */
+export interface WorktreeInfo {
+  /** Directory name under `<commonDir>/worktrees/<id>`, or `'main'` for the main checkout */
+  id: string
+  /** Canonical checkout root path */
+  path: string
+  /** Display folder name (basename of `path`) */
+  name: string
+  /** Checked-out branch name; null when detached */
+  branch: string | null
+  /** Short commit hash when known */
+  head: string | null
+  isMain: boolean
+  locked: boolean
+  lockReason: string | null
+  /** True when the worktree folder no longer exists on disk */
+  missing: boolean
+  /** True when this worktree is the one currently open in this tab */
+  active: boolean
+  /** Null until a trusted dirty-status check runs (GIT_OPTIONAL_LOCKS=0) */
+  dirty: boolean | null
+}
+
+/** All discovered worktrees belonging to the active project's repository. */
+export interface WorktreeState {
+  projectKey: string
+  mainRoot: string | null
+  isLinked: boolean
+  worktrees: WorktreeInfo[]
 }
 
 /** An archived chat, as a project's list of them shows it */
@@ -800,6 +847,9 @@ export interface TabInfo {
   id: string
   /** The project or canvas's name; null for a start-screen tab */
   title: string | null
+  /** Optional branch/worktree disambiguation label for linked worktrees or shared repos */
+  subtitle?: string | null
+  isLinkedWorktree?: boolean
   kind: TabKind
   status: TabStatus
 }
@@ -871,6 +921,10 @@ export interface WindowState {
   setup: ProjectSetup | null
   /** The open project's branch; null outside a repository */
   branch: BranchStatus | null
+  /** All discovered git worktrees for the open project; null outside a repository */
+  worktrees?: WorktreeState | null
+  /** True while the WorktreeSheet quick-switcher modal is open over the preview */
+  worktreeSheetOpen?: boolean
   /**
    * Git can't run until Apple's developer tools are installed ('missing'), or the user is
    * installing them; null when it can (or hasn't been needed yet). Undo and sharing need git.

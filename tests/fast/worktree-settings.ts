@@ -110,19 +110,20 @@ describe('worktree settings inheritance', () => {
     await saveStartCommand(main, null)
   })
 
-  test('new untrusted worktree with a start command inherited from trusted main stays untrusted', async () => {
+  test('linked worktree shares repository trust and inherits main start command', async () => {
     const mainStart = { command: 'bun run custom-server', dir: null, url: null }
     await trust(main)
     await saveStartCommand(main, mainStart)
+    try {
+      expect(await isTrusted(main)).toBe(true)
+      expect(await isTrusted(wtFollower)).toBe(true)
 
-    expect(await isTrusted(main)).toBe(true)
-    expect(await isTrusted(wtFollower)).toBe(false)
-
-    const { project } = await resolveProject(wtFollower, null)
-    expect(project.devCommand).toBe('bun run custom-server')
-    expect(project.custom).toEqual(mainStart)
-
-    await saveStartCommand(main, null)
+      const { project } = await resolveProject(wtFollower, null)
+      expect(project.devCommand).toBe('bun run custom-server')
+      expect(project.custom).toEqual(mainStart)
+    } finally {
+      await saveStartCommand(main, null)
+    }
   })
 
   test('Ask/Auto is inherited when unset on a worktree, and toggling a worktree never changes main', () => {

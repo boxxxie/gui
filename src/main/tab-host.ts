@@ -15,6 +15,7 @@ export type TabState = Omit<
   | 'viewportPresets'
   | 'viewportSheetOpen'
   | 'speechSheet'
+  | 'worktreeSheetOpen'
 >
 
 /** The window a tab is in (window.ts), as the tab sees it. */
@@ -35,6 +36,10 @@ export interface TabHost {
   setFocusMode(on: boolean): void
   /** Shows Custom Size…'s sheet over the window (WindowState.viewportSheetOpen). */
   setViewportSheetOpen(open: boolean): void
+  /** Shows the WorktreeSheet quick-switcher over the window (WindowState.worktreeSheetOpen). */
+  setWorktreeSheetOpen(open: boolean): void
+  /** Routes worktree switching through the shared `opening` lock in main/index.ts. */
+  switchWorktree(targetPath: string, newTab?: boolean): void
   /** Shows a change's before and after images over the window (WindowState.comparison). */
   openComparison(view: Omit<ComparisonView, 'id'>): void
   /** Shows the tab with this id, as clicking it in the strip does. */

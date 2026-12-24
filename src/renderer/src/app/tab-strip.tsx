@@ -5,7 +5,7 @@ import { IS_MAC } from '../../../shared/platform'
 import type { TabInfo, TabStatus, WindowState } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
-import { Plus } from '../lib/icons'
+import { GitBranch, Plus } from '../lib/icons'
 import { KindIcon } from '../lib/kind-icon'
 import { animateFade, animateSpring, motionMs, prefersReducedMotion } from '../lib/motion'
 import { StatusDot } from '../lib/status'
@@ -65,7 +65,8 @@ interface Drag {
   step: number
 }
 
-const tabName = (tab: TabInfo) => tab.title ?? 'New tab'
+const tabName = (tab: TabInfo) =>
+  tab.title ? (tab.subtitle ? `${tab.title} · ${tab.subtitle}` : tab.title) : 'New tab'
 
 /** The drag with the pointer at `clientX`, kept between the first and last slots. */
 function dragAt(press: Press, clientX: number): Drag {
@@ -350,7 +351,11 @@ export function TabStrip({ state }: { state: WindowState }) {
                 tabIndex={active ? 0 : -1}
                 // The status follows the name, for screen readers ("foo, working").
                 aria-label={
-                  tab.status === 'idle' ? undefined : `${name}, ${STATUS_LABEL[tab.status]}`
+                  tab.status !== 'idle'
+                    ? `${name}, ${STATUS_LABEL[tab.status]}`
+                    : tab.subtitle
+                      ? name
+                      : undefined
                 }
                 title={name}
                 onPointerDown={(event) => onPointerDown(event, tab.id)}
@@ -400,7 +405,17 @@ export function TabStrip({ state }: { state: WindowState }) {
                     active ? 'text-muted' : 'text-subtle group-hover:text-muted',
                   )}
                 />
-                <span className="min-w-0 flex-1 truncate">{name}</span>
+                <span className="flex min-w-0 flex-1 items-center gap-1">
+                  <span className="truncate">{tab.title ?? 'New tab'}</span>
+                  {tab.subtitle && (
+                    <span className="flex min-w-0 shrink items-center gap-0.5 text-subtle">
+                      {tab.isLinkedWorktree && (
+                        <GitBranch className="size-3 shrink-0" aria-hidden="true" />
+                      )}
+                      <span className="truncate">{tab.subtitle}</span>
+                    </span>
+                  )}
+                </span>
                 {tab.status !== 'idle' && <StatusMark status={tab.status} />}
               </button>
               {/* The pointer's way to close; the keyboard's is Delete on the tab, or ⌘W. It
