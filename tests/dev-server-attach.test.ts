@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   truncateSync,
   writeFileSync,
 } from 'node:fs'
@@ -227,6 +228,31 @@ describe('DevServer.attach lifecycle', () => {
     } finally {
       await devDir.dispose()
     }
+  })
+
+  test('a log file swapped for a link out of the project or to a secret is not read', async () => {
+    const cwd = scratch()
+    const outside = join(scratch(), 'private.txt')
+    writeFileSync(outside, 'OUTSIDE\n')
+    writeFileSync(join(cwd, '.env'), 'ENVSECRET=1\n')
+    const log = join(cwd, 'dev.log')
+    writeFileSync(log, 'first\n')
+    const { port } = await listenTcp('127.0.0.1')
+    const dev = new DevServer(cwd)
+    await dev.attach(`http://127.0.0.1:${port}/`, 'dev.log')
+    await waitFor(() => dev.logs().includes('first'), 'the log')
+    rmSync(log)
+    symlinkSync(outside, log)
+    await waitFor(() => dev.logs().includes('isn’t in this project'), 'the refusal')
+    rmSync(log)
+    symlinkSync(join(cwd, '.env'), log)
+    await waitFor(() => dev.logs().includes('can’t be read'), 'the refusal of a secret')
+    rmSync(log)
+    writeFileSync(log, 'back\n')
+    await waitFor(() => dev.logs().includes('back'), 'the log again')
+    expect(dev.logs()).not.toContain('OUTSIDE')
+    expect(dev.logs()).not.toContain('ENVSECRET')
+    dev.dispose()
   })
 
   test('drops partial first line on >64 KiB log write bursts', async () => {

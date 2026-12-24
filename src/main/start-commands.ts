@@ -1,5 +1,5 @@
 import { lstat, realpath, stat } from 'node:fs/promises'
-import { dirname, isAbsolute, join, posix, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { app } from 'electron'
 import { THIS_COMPUTER } from '../shared/platform'
 import {
@@ -94,7 +94,8 @@ export function validateStartCommandUrl(raw: string): { url: string } | { error:
   return { url: new URL(withScheme).toString() }
 }
 
-async function assertSafeLogPath(candidate: string, raw: string): Promise<void> {
+/** Throws when `candidate` (its real path, once it exists) may hold secrets or is Gui's own. */
+export async function assertSafeLogPath(candidate: string, raw: string): Promise<void> {
   if (mayHoldSecrets(candidate.replace(/\\/g, '/'))) {
     throw new Error(`${raw} can’t be used as a dev server log file.`)
   }
@@ -165,6 +166,21 @@ async function validateRelativeLogFile(root: string, raw: string): Promise<strin
 }
 
 /**
+ * `abs` relative to the project when it names a file in it, by its own spelling or once links on
+ * the way are followed; null when it's elsewhere. The file itself may be a link out of it.
+ */
+async function inProject(root: string, abs: string): Promise<string | null> {
+  const real = join(await canonical(dirname(abs)), basename(abs))
+  for (const base of [root, await canonical(root)]) {
+    for (const path of [abs, real]) {
+      const rel = relative(base, path)
+      if (rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) return rel
+    }
+  }
+  return null
+}
+
+/**
  * A start command as it's saved, or an error saying what's wrong with it. The folder must
  * really be in the project (a symlink on the way could lead out of it), and the address
  * must be on this Mac: the preview only shows the user's own app.
@@ -178,13 +194,22 @@ export async function validateStartCommand(
     if (!address) throw new Error('Enter the address where your app is running.')
     const checked = validateStartCommandUrl(address)
     if ('error' in checked) throw new Error(checked.error)
+    // It's kept as plain text, shown, and given to the agent.
+    const { username, password } = new URL(checked.url)
+    if (username || password)
+      throw new Error('Leave the user name and password out of the address.')
 
     let logFile: string | null = null
     const rawLog = (input.logFile ?? '').trim()
     if (rawLog) {
       if (/[\0\r\n]/.test(rawLog)) throw new Error('Put the log file path on one line.')
-      if (isAbsolute(rawLog)) {
-        const abs = resolve(rawLog)
+      const abs = isAbsolute(rawLog) ? resolve(rawLog) : null
+      // A full path into the project (what `gui --log-file` sends) must stay in it, like a
+      // relative one: a link in a cloned repo could lead anywhere.
+      const inside = abs ? await inProject(root, abs) : rawLog
+      if (inside !== null) {
+        logFile = await validateRelativeLogFile(root, inside)
+      } else if (abs) {
         await assertSafeLogPath(abs, rawLog)
         const info = await lstat(abs).catch(() => null)
         if (info?.isDirectory()) {
@@ -196,8 +221,6 @@ export async function validateStartCommand(
           await assertSafeLogPath(realAbs, rawLog)
         }
         logFile = abs
-      } else {
-        logFile = await validateRelativeLogFile(root, rawLog)
       }
     }
     return { mode: 'attach', url: checked.url, logFile }

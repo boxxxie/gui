@@ -251,6 +251,18 @@ describe('validateStartCommand attach mode', () => {
         logFile: '.env',
       }),
     ).rejects.toThrow(/can’t be used/)
+    // A full path into the project stays in it too: `gui --log-file` sends one.
+    writeFileSync(join(outside, 'private.txt'), 'private')
+    symlinkSync(join(outside, 'private.txt'), join(root, 'logs', 'linked.log'))
+    symlinkSync(root, join(outside, 'alias'))
+    for (const logFile of [
+      join(root, 'logs', 'linked.log'),
+      join(outside, 'alias', 'logs', 'linked.log'),
+    ]) {
+      await expect(
+        validateStartCommand(root, { mode: 'attach', url: 'http://127.0.0.1:4006', logFile }),
+      ).rejects.toThrow(/in this project/)
+    }
     const normalizedAbs = await validateStartCommand(root, {
       mode: 'attach',
       url: 'http://127.0.0.1:4006',
@@ -259,8 +271,14 @@ describe('validateStartCommand attach mode', () => {
     expect(normalizedAbs).toEqual({
       mode: 'attach',
       url: 'http://127.0.0.1:4006/',
-      logFile: join(root, 'logs', 'app.log'),
+      logFile: 'logs/app.log',
     })
+  })
+
+  test('refuses an attach address with a user name or password in it', async () => {
+    await expect(
+      validateStartCommand(scratch(), { mode: 'attach', url: 'http://me:secret@localhost:4006' }),
+    ).rejects.toThrow(/user name and password/)
   })
 })
 

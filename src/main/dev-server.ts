@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { constants as fsConstants } from 'node:fs'
-import { lstat, open, realpath } from 'node:fs/promises'
+import { open, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import type { IPty } from 'node-pty'
 import type { OutputChunk } from '../shared/ipc'
@@ -22,9 +22,8 @@ import { listenersOf, listenersOn, loopbackFor, portOpen, processGroups } from '
 import { spawnPty } from './process'
 import { endProcessGroups } from './process-groups'
 import { realRelative } from './project'
-import { mayHoldSecrets } from './secret-files'
 import { getShellEnv, loginShellPath } from './shell-env'
-import { validateStartCommandUrl } from './start-commands'
+import { assertSafeLogPath, validateStartCommandUrl } from './start-commands'
 import { isRunnerLine, looksLikeError } from './startup'
 import { StaticServer } from './static-server'
 
@@ -930,33 +929,36 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const live = () => run === this.run && !this.disposed && this.state.attached
     let handle: Awaited<ReturnType<typeof open>> | null = null
     try {
-      if (relative) {
-        const exists = await lstat(logPath).then(
-          () => true,
-          () => false,
-        )
-        if (!live()) return
-        if (exists && (await realRelative(this.cwd, logPath)) === null) {
-          if (!live()) return
-          this.noteAttachLog(`Log file isn’t in this project: ${logPath}`)
-          this.attachLogState.ino = null
-          this.attachLogState.offset = 0
-          return
-        }
-      }
-      const realLogPath = await realpath(logPath).catch(() => logPath)
+      const realLogPath = await realpath(logPath)
       if (!live()) return
-      if (mayHoldSecrets(realLogPath.replace(/\\/g, '/'))) {
+      if (relative && (await realRelative(this.cwd, realLogPath)) === null) {
+        if (!live()) return
+        this.noteAttachLog(`Log file isn’t in this project: ${logPath}`)
+        this.attachLogState.ino = null
+        this.attachLogState.offset = 0
+        return
+      }
+      const safe = await assertSafeLogPath(realLogPath, logPath).then(
+        () => true,
+        () => false,
+      )
+      if (!live()) return
+      if (!safe) {
         this.noteAttachLog(`Log path can’t be read: ${logPath}`)
         this.attachLogState.ino = null
         this.attachLogState.offset = 0
         return
       }
-      const flags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0)
-      handle = await open(logPath, flags)
+      const flags =
+        fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (fsConstants.O_NOFOLLOW ?? 0)
+      handle = await open(realLogPath, flags)
       if (!live()) return
       const info = await handle.stat()
       if (!live()) return
+      // The path may have been swapped since it was checked: read only the file that was.
+      const [realNow, checked] = await Promise.all([realpath(logPath), stat(realLogPath)])
+      if (!live()) return
+      if (realNow !== realLogPath || checked.ino !== info.ino) return
       if (!info.isFile()) {
         this.noteAttachLog(`Log path isn’t a regular file: ${logPath}`)
         return
